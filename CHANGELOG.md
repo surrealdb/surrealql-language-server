@@ -13,6 +13,8 @@
   default `analysis.schemalessDiagnostics` hides `permission-unknown` there.
   Now the table's rules decide a write, as in the engine:
   - `FULL` allows it. When two groups name one action, the last one wins.
+    When a `DEFINE` has two `PERMISSIONS` clauses, the last clause replaces
+    the first, for a table, a field and a function.
   - `NONE` and a `$auth.roles` rule give `permission-denied` or nothing for
     an auth context you set in `authContexts`. Without one, they give
     `permission-unknown`: the built-in `viewer` context does not say whether
@@ -21,9 +23,10 @@
   - Any other `WHERE` rule stays `permission-unknown`.
   - A field's rule takes no part. The engine keeps a denied field's old
     value and lets the write through.
-- **A field's `PERMISSIONS FOR delete` passed `check`.** SurrealDB refuses to
-  parse it ("Can't define permission DELETE for fields"). It is now a `parse`
-  error.
+- **A `DEFINE FIELD`'s `PERMISSIONS FOR delete` passed `check`.** SurrealDB
+  refuses to parse it ("Can't define permission DELETE for fields"). It is
+  now a `parse` error. An `ALTER FIELD` with `FOR delete` stays valid, as in
+  the engine.
 - **An unfinished `PERMISSIONS FOR create` read as `NONE`.** The analyzer
   took tree-sitter's MISSING placeholder for the keyword.
 - **The hover's `Permissions:` line.** A table is `public` when `FULL`
