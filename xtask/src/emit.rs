@@ -29,8 +29,9 @@ pub struct CatalogueEntry {
     pub name: String,
     pub params: Vec<crate::kinds::Param>,
     pub is_async: bool,
-    /// True when the name is in `PATHS` but no dispatch arm implements it in
-    /// call form, so the parser accepts it and the engine then refuses it.
+    /// True when the name is in `PATHS` but neither the function registry nor a
+    /// dispatch arm implements it in call form, so the parser accepts it and
+    /// the engine then refuses it.
     pub not_callable: bool,
     /// True when the generator read this function's implementation.
     ///
@@ -208,15 +209,18 @@ pub fn build(
         let implementation = dispatch
             .get(&entry.name)
             .and_then(|path| implementations.get(path));
-        let missing = !dispatch.contains_key(&entry.name);
+        // SurrealDB 4 runs a query's calls through the registry; the dispatch
+        // tables serve scripts and tests. Either one makes the name callable.
+        let missing =
+            !dispatch.contains_key(&entry.name) && !declared_returns.contains_key(&entry.name);
         if missing {
             not_callable.push(entry.name.clone());
         }
         let runtime_supplied = has_runtime_supplied_arguments(&entry.name);
 
-        // A name the registry does not declare gets `any`, which is silence. The
-        // nine names that parse but cannot be called are the bulk of those, and
-        // a return type for a function the engine refuses to run means nothing.
+        // A name the registry does not declare gets `any`, which is silence. That
+        // covers every name that parses but cannot be called, and a return type
+        // for a function the engine refuses to run means nothing.
         let declared = declared_returns
             .get(&entry.name)
             .map(String::as_str)
@@ -343,8 +347,9 @@ pub fn render(catalogue: &Catalogue) -> String {
     out.push_str("];\n\n");
 
     out.push_str(&format!(
-        "/// Names the parser accepts that no dispatch arm implements in call form. A\n\
-         /// query using one parses and then fails at run time. {count} entries.\n\
+        "/// Names the parser accepts that neither the function registry nor a dispatch\n\
+         /// arm implements in call form. A query using one parses and then fails at\n\
+         /// run time. {count} entries.\n\
          pub const PARSES_BUT_NOT_CALLABLE: &[&str] = &[\n",
         count = catalogue.not_callable.len()
     ));
@@ -361,14 +366,16 @@ pub fn render(catalogue: &Catalogue) -> String {
     out.push_str(&format!(
         "/// Which function a `value.method()` call dispatches to, per receiver.\n\
          ///\n\
-         /// Read from `fnc::idiom` in `fnc/mod.rs`. The mapping is **not**\n\
-         /// `<receiver>::<method>`: `Number` dispatches into `math::`, `Geometry` into\n\
-         /// `geo::` and `Datetime` into `time::`, and 52 names flatten a path, so that\n\
-         /// `is_alphanum` is `string::is::alphanum`.\n\
+         /// Read from `build_method_registry` in `exec/function/method.rs`. The\n\
+         /// mapping is **not** `<receiver>::<method>`: `Number` dispatches into\n\
+         /// `math::`, `Geometry` into `geo::` and `Datetime` into `time::`, and\n\
+         /// `to_float` is `type::float`.\n\
          ///\n\
-         /// Each receiver's list is complete rather than layered over a shared block.\n\
-         /// `String` shadows four of the common arms with different arities and drops\n\
-         /// `is_set` altogether, so a default-plus-overrides model would be wrong.\n\
+         /// Each receiver's list is complete: the engine's generic methods, with that\n\
+         /// receiver's typed methods in place of any of the same name. `String`\n\
+         /// replaces some generic methods, and `is_datetime` changes arity there, so\n\
+         /// a lookup must use the receiver's own list. The empty kind is the list\n\
+         /// for receivers with no typed methods.\n\
          ///\n\
          /// {receivers} receivers, {arms} arms.\n\
          pub const GENERATED_RECEIVERS: &[GeneratedReceiver] = &[\n",

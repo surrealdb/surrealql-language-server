@@ -9,10 +9,16 @@
 //! ) -> Result<Value>
 //! ```
 //!
-//! This must be an abstract-syntax-tree parse, not a line scan. Of the 326
-//! top-level `pub fn` items under `fnc/`, only 268 fit on one line, a further
-//! 125 functions live in nested `pub mod` blocks, and patterns bind with `mut`
-//! (`array.rs:204`). A regular expression gets all three wrong.
+//! SurrealDB 4 keeps them in two trees: `runtime/src/` holds the pure families,
+//! and `core/src/fnc/` holds the rest and re-exports the pure ones under the
+//! same module paths. [`collect`] reads one tree; the caller merges both.
+//!
+//! This must be an abstract-syntax-tree parse, not a line scan. Signatures span
+//! lines, many functions live in nested `pub mod` blocks, and patterns bind with
+//! `mut`. A regular expression gets all three wrong. Some builtins are not
+//! written as a `pub fn` at all but stamped out by a macro; [`walk`] reads the
+//! two forms the engine uses, `now!` and a fixed-signature `macro_rules!`
+//! template.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -24,7 +30,7 @@ use syn::{FnArg, Item, ItemFn, ItemMod, Pat, ReturnType, Type, Visibility};
 use crate::engine_tables::strip_raw;
 use crate::kinds::{Param, is_context_type, map_type};
 
-/// One implementation found under `fnc/`, keyed by its Rust path.
+/// One implementation found in a source tree, keyed by its Rust path.
 #[derive(Debug, Clone)]
 pub struct Implementation {
     /// `string::is::alphanum` — the module path, not the name authors write.
@@ -33,13 +39,13 @@ pub struct Implementation {
     pub is_async: bool,
 }
 
-/// Every `pub fn` under `fnc/`, keyed by module path.
+/// Every `pub fn` under `dir` (`fnc/` or `runtime/src/`), keyed by module path.
 ///
 /// Recurses into subdirectories: `api/` holds `api::req::body` and friends in
 /// `req.rs` and `res.rs` rather than in one `api.rs`.
-pub fn collect(fnc_dir: &Path) -> Result<BTreeMap<String, Implementation>, String> {
+pub fn collect(dir: &Path) -> Result<BTreeMap<String, Implementation>, String> {
     let mut found = BTreeMap::new();
-    collect_dir(fnc_dir, "", &mut found)?;
+    collect_dir(dir, "", &mut found)?;
     Ok(found)
 }
 
@@ -459,6 +465,66 @@ mod tests {
             "got {:?}",
             found.keys().collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn a_now_entry_takes_its_walk_signature_and_is_synchronous() {
+        let found = parse(
+            "pub async fn max_walk((array,): (Vec<Number>,)) -> Result<Value> { todo!() }
+            now! { max = max_walk((Vec<Number>,)); }",
+        );
+        let max = &found["string::max"];
+        assert_eq!(max.params.len(), 1);
+        assert_eq!(max.params[0].name, "array");
+        assert_eq!(max.params[0].ty, "array<number>");
+        assert!(!max.is_async, "`now!` drives the walk to its end at once");
+    }
+
+    #[test]
+    fn a_fixed_template_stamps_out_its_signature() {
+        let found = parse(
+            "macro_rules! setter {
+                ($name:ident, $path:literal, $old:path) => {
+                    pub fn $name((val, n): (Value, Number)) -> Result<Value> { $old((val, n)) }
+                };
+            }
+            setter!(set_year, \"time::set_year\", super::time::set_year);",
+        );
+        let set_year = &found["string::set_year"];
+        let params: Vec<(&str, &str)> = set_year
+            .params
+            .iter()
+            .map(|param| (param.name.as_str(), param.ty.as_str()))
+            .collect();
+        assert_eq!(params, [("val", "any"), ("n", "number")]);
+    }
+
+    #[test]
+    fn a_template_whose_signature_needs_a_metavariable_is_skipped() {
+        // `now!` itself is such a template, and is read from its walks instead.
+        let found = parse(
+            "macro_rules! generic {
+                ($name:ident, $args:ty) => { pub fn $name(args: $args) -> Result<Value> { todo!() } };
+            }
+            generic!(len, (String,));",
+        );
+        assert!(found.is_empty(), "{found:?}");
+    }
+
+    #[test]
+    fn a_closure_evaluator_is_skipped_as_context() {
+        let found = parse(
+            "pub async fn map(
+                ev: Option<&dyn ClosureEvaluator>,
+                (array, mapper): (Array, Box<Closure>),
+            ) -> Result<Value> { todo!() }",
+        );
+        let types: Vec<&str> = found["string::map"]
+            .params
+            .iter()
+            .map(|param| param.ty.as_str())
+            .collect();
+        assert_eq!(types, ["array", "function"]);
     }
 
     #[test]

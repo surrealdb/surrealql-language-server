@@ -132,15 +132,29 @@ fn run() -> Result<String, String> {
 /// records it so a consumer can tell which release produced the file —
 /// xtask's own version is a meaningless `0.0.0`.
 fn language_server_version() -> Result<String, String> {
-    let manifest = repository_root().join("Cargo.toml");
-    let text = std::fs::read_to_string(&manifest)
+    manifest_version(&repository_root().join("Cargo.toml"), "version")
+}
+
+/// The version on the first line of `manifest` that starts with `key`.
+fn manifest_version(manifest: &Path, key: &str) -> Result<String, String> {
+    let text = std::fs::read_to_string(manifest)
         .map_err(|error| format!("cannot read {}: {error}", manifest.display()))?;
     text.lines()
-        .filter_map(|line| line.trim().strip_prefix("version"))
-        .filter_map(|rest| rest.trim().strip_prefix('='))
-        .map(|value| value.trim().trim_matches(['\'', '"']).to_string())
-        .next()
-        .ok_or_else(|| format!("no `version = …` line in {}", manifest.display()))
+        .filter(|line| line.trim_start().starts_with(key))
+        .find_map(version_in)
+        .ok_or_else(|| format!("no `{key}` version in {}", manifest.display()))
+}
+
+/// `0.6.4` out of `version = '0.6.4'` or `crate = { version = '0.6.4', … }`.
+fn version_in(line: &str) -> Option<String> {
+    let rest = line
+        .split_once("version")?
+        .1
+        .trim_start()
+        .strip_prefix('=')?
+        .trim_start();
+    let quote = rest.chars().next().filter(|c| matches!(c, '\'' | '"'))?;
+    rest[1..].split(quote).next().map(str::to_string)
 }
 
 /// Call every builtin and compare the answer with the recorded return type.
@@ -150,6 +164,24 @@ fn language_server_version() -> Result<String, String> {
 /// read as a typo.
 #[cfg(feature = "probe")]
 fn verify_returns(surrealdb: &Path) -> Result<String, String> {
+    // The probe links a published engine crate, not the checkout. Across a
+    // major version the older engine lacks the newer names, each call to one
+    // fails, and a failure proves nothing, so they would pass unchecked.
+    let engine = manifest_version(
+        &repository_root().join("xtask/Cargo.toml"),
+        "surrealdb-core",
+    )?;
+    let checkout = manifest_version(&surrealdb.join("Cargo.toml"), "version")?;
+    if engine.split('.').next() != checkout.split('.').next() {
+        return Err(format!(
+            "the probe links surrealdb-core {engine}, but {} is SurrealDB {checkout}, \
+             so it would check the catalogue against the wrong engine. Raise \
+             `surrealdb-core` and `surrealdb-types` in xtask/Cargo.toml to \
+             {checkout}. For 4.x that also needs the root crate's \
+             `wasm-bindgen-futures` pin at 0.4.79 or later.",
+            surrealdb.display()
+        ));
+    }
     let catalogue = build_catalogue(surrealdb)?;
     let disagreements = probe::verify(&catalogue.functions)?;
     if disagreements.is_empty() {
@@ -177,8 +209,17 @@ fn build_catalogue(surrealdb: &Path) -> Result<emit::Catalogue, String> {
     let fnc_mod_rs = fnc_dir.join("mod.rs");
     let registry_dir = core.join("exec/function/builtin");
     let method_rs = core.join("exec/function/method.rs");
+    let runtime_dir = surrealdb.join("surrealdb/runtime/src");
+    let arrival_rs = surrealdb.join("surrealdb/expr/src/expr/arrival.rs");
 
-    for path in [&builtin_rs, &fnc_mod_rs, &registry_dir, &method_rs] {
+    for path in [
+        &builtin_rs,
+        &fnc_mod_rs,
+        &registry_dir,
+        &method_rs,
+        &runtime_dir,
+        &arrival_rs,
+    ] {
         if !path.exists() {
             return Err(format!(
                 "{} is missing — is {} a SurrealDB checkout?",
@@ -189,10 +230,11 @@ fn build_catalogue(surrealdb: &Path) -> Result<emit::Catalogue, String> {
     }
 
     let paths = engine_tables::parse_paths(&builtin_rs)?;
+    engine_tables::check_later_methods(&arrival_rs)?;
     let dispatch = engine_tables::parse_dispatch(&fnc_mod_rs)?;
     // SurrealDB 4 moved the pure families one crate down, into `runtime`, and
     // `fnc/` re-exports them under the same module paths.
-    let mut implementations = signatures::collect(&surrealdb.join("surrealdb/runtime/src"))?;
+    let mut implementations = signatures::collect(&runtime_dir)?;
     implementations.extend(signatures::collect(&fnc_dir)?);
     let declared_returns = returns::collect(&registry_dir)?;
     let namespaces = engine_tables::namespaces(&paths);
@@ -360,4 +402,20 @@ fn repository_root() -> PathBuf {
         .parent()
         .expect("xtask/ always has a parent")
         .to_path_buf()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::version_in;
+
+    #[test]
+    fn a_version_is_read_from_either_manifest_form() {
+        assert_eq!(version_in("version = '0.6.4'").as_deref(), Some("0.6.4"));
+        assert_eq!(version_in("version = \"4.0.1\"").as_deref(), Some("4.0.1"));
+        assert_eq!(
+            version_in("surrealdb-core = { version = '3.0.5', optional = true }").as_deref(),
+            Some("3.0.5")
+        );
+        assert_eq!(version_in("version.workspace = true"), None);
+    }
 }

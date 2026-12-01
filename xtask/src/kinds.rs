@@ -273,6 +273,7 @@ mod tests {
         assert!(is_context_type("&FrozenContext"));
         assert!(is_context_type("Option<&Options>"));
         assert!(is_context_type("Option<&CursorDoc>"));
+        assert!(is_context_type("Option<&dyn ClosureEvaluator>"));
         assert!(!is_context_type("String"));
         assert!(!is_context_type("Optional<i64>"));
     }

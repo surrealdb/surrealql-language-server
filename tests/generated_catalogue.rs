@@ -16,28 +16,48 @@ use surrealql_language_server::grammar_generated::{
 };
 use surrealql_language_server::semantic::type_expr::TypeExpr;
 
-/// The SurrealDB checkout, when this machine has one.
+/// The SurrealDB 4 checkout, when this machine has one, or why there is none.
 ///
 /// `SURREALDB_DIR` first, then the sibling layout the grammar already uses
-/// (`../surrealdb` beside this repository). Returns `None` when neither holds a
-/// checkout, which is the normal case in continuous integration — the tests
-/// that need one skip rather than fail.
-fn surrealdb_dir() -> Option<PathBuf> {
-    let candidates = [
+/// (`../surrealdb` beside this repository). No checkout is the normal case in
+/// continuous integration — the tests that need one skip rather than fail.
+fn surrealdb_dir() -> Result<PathBuf, String> {
+    let candidates: Vec<PathBuf> = [
         std::env::var_os("SURREALDB_DIR").map(PathBuf::from),
         Some(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../surrealdb")),
-    ];
-    candidates
-        .into_iter()
-        .flatten()
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    if let Some(found) = candidates.iter().find(|path| {
+        path.join("surrealdb/expr/src/expr/builtin_paths.rs")
+            .is_file()
+    }) {
+        return Ok(found.clone());
+    }
+    // A 3.x checkout has `fnc/mod.rs` but not the 4.x names table, and the
+    // generator would only report the catalogue as stale against it.
+    match candidates
+        .iter()
         .find(|path| path.join("surrealdb/core/src/fnc/mod.rs").is_file())
+    {
+        Some(old) => Err(format!(
+            "{} is a SurrealDB 3.x checkout, and the catalogue comes from 4.x. \
+             Set SURREALDB_DIR to a v4.0.1 checkout to run this check.",
+            old.display()
+        )),
+        None => Err("no SurrealDB checkout. Set SURREALDB_DIR to run this check.".to_string()),
+    }
 }
 
 #[test]
 fn the_committed_catalogue_matches_the_generator() {
-    let Some(surrealdb) = surrealdb_dir() else {
-        eprintln!("skipping: no SurrealDB checkout. Set SURREALDB_DIR to run this check.");
-        return;
+    let surrealdb = match surrealdb_dir() {
+        Ok(found) => found,
+        Err(reason) => {
+            eprintln!("skipping: {reason}");
+            return;
+        }
     };
 
     let output = Command::new(env!("CARGO"))

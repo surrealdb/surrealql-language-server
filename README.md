@@ -159,7 +159,7 @@ cargo test
 ├── xtask/                    # code generator (see Builtin Function Catalogue)
 │   └── src/
 │       ├── engine_tables.rs  # names, dispatch and rename tables
-│       ├── signatures.rs     # argument types, from the `fnc/` implementations
+│       ├── signatures.rs     # argument types, from the `fnc/` and `runtime/` implementations
 │       ├── returns.rs        # return types, from the function registry
 │       ├── methods.rs        # method receiver tables
 │       ├── probe.rs          # `verify-returns`: checks the engine by running it
@@ -344,6 +344,8 @@ make verify-returns      # or: cargo run -p xtask --features probe -- verify-ret
 ```
 
 This boots an in-memory engine, calls every function with synthesised arguments, and compares the answer with what the catalogue records. It compiles the whole engine, hence the feature flag and the few minutes on a cold build. Run it after a SurrealDB version bump.
+
+The engine it runs is the published `surrealdb-core` that `xtask/Cargo.toml` names, not the checkout, and the task refuses a checkout of another major version. That crate is still 3.x: raising it to 4.x also needs the root crate's `wasm-bindgen-futures` pin at 0.4.79 or later, which the WASM build depends on.
 
 ## CI
 

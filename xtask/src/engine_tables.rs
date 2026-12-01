@@ -3,11 +3,12 @@
 //!
 //! * `expr/src/expr/builtin_paths.rs` holds `PATHS`, a `phf_map!` of every
 //!   name the parser accepts. It is the authority on the spelling authors write,
-//!   and the `Some(…)` in its tuple carries the previous spelling for the names
-//!   that were renamed.
+//!   the `Some(…)` in its tuple carries the previous spelling for the names that
+//!   were renamed, and the last slot names the release the name arrived in.
 //! * `fnc/mod.rs` holds the `dispatch!` tables, which map that spelling to the
-//!   implementation. A name in `PATHS` with no dispatch arm parses and then
-//!   fails at run time.
+//!   implementation. SurrealDB 4 runs queries through its function registry
+//!   (`exec/function/builtin/`) and keeps these tables for scripts and tests,
+//!   so a name counts as callable when either one has it.
 //!
 //! Both files list one entry per line, so these are line scans. The
 //! *signatures* are the part that needs an abstract-syntax-tree parse, and
@@ -27,12 +28,26 @@ pub struct PathEntry {
     pub previous_name: Option<String>,
 }
 
+/// Why a name that arrived in a later release stops the run.
+///
+/// A release is the stored-format floor a name raises when a definition uses
+/// it. Every name in SurrealDB 4.0.1 arrived in the first one. The catalogue
+/// has no field for a later release, so it would offer such a name to every
+/// version without a word; a human must decide how hover should present it.
+const LATER_RELEASE: &str = "SurrealDB now marks these as arriving after the \
+     first stored release, and the catalogue has no field to say so. Decide how \
+     hover and completion should present such a name, then extend this check";
+
 /// Parse `PATHS` out of `expr/src/expr/builtin_paths.rs`.
 pub fn parse_paths(builtin_rs: &Path) -> Result<Vec<PathEntry>, String> {
     let source = std::fs::read_to_string(builtin_rs)
         .map_err(|error| format!("cannot read {}: {error}", builtin_rs.display()))?;
+    paths_from_source(&source).map_err(|error| format!("{}: {error}", builtin_rs.display()))
+}
 
+fn paths_from_source(source: &str) -> Result<Vec<PathEntry>, String> {
     let mut entries = Vec::new();
+    let mut later = Vec::new();
     for line in source.lines() {
         let line = line.trim();
         let Some(rest) = line.strip_prefix("UniCase::ascii(\"") else {
@@ -49,6 +64,9 @@ pub fn parse_paths(builtin_rs: &Path) -> Result<Vec<PathEntry>, String> {
         if !is_function && !is_constant {
             continue;
         }
+        if !rest.trim_end().ends_with(", FIRST),") {
+            later.push(name.to_string());
+        }
         entries.push(PathEntry {
             name: name.to_string(),
             is_function,
@@ -57,15 +75,38 @@ pub fn parse_paths(builtin_rs: &Path) -> Result<Vec<PathEntry>, String> {
     }
 
     if entries.is_empty() {
-        return Err(format!(
-            "found no PATHS entries in {} — the engine's table shape changed",
-            builtin_rs.display()
-        ));
+        return Err("found no PATHS entries — the engine's table shape changed".to_string());
+    }
+    if !later.is_empty() {
+        return Err(format!("{LATER_RELEASE}: {}", later.join(", ")));
     }
     Ok(entries)
 }
 
-/// The `Some(UniCase::ascii("old::name"))` in an entry's third slot.
+/// Fail when a method arrived after the first stored release.
+///
+/// `expr/src/expr/arrival.rs` lists those in `LATER_METHODS`, the method
+/// counterpart of the last `PATHS` slot. It is empty in SurrealDB 4.0.1.
+pub fn check_later_methods(arrival_rs: &Path) -> Result<(), String> {
+    let source = std::fs::read_to_string(arrival_rs)
+        .map_err(|error| format!("cannot read {}: {error}", arrival_rs.display()))?;
+    match source
+        .lines()
+        .find(|line| line.trim_start().starts_with("pub const LATER_METHODS"))
+    {
+        Some(line) if line.trim_end().ends_with("= &[];") => Ok(()),
+        Some(_) => Err(format!(
+            "{LATER_RELEASE}: the methods in `LATER_METHODS` ({})",
+            arrival_rs.display()
+        )),
+        None => Err(format!(
+            "no `LATER_METHODS` in {} — the engine's release table moved",
+            arrival_rs.display()
+        )),
+    }
+}
+
+/// The `Some(UniCase::ascii("old::name"))` in an entry's second slot.
 fn previous_name(rest: &str) -> Option<String> {
     let after = rest.split_once("Some(UniCase::ascii(\"")?.1;
     let (name, _) = after.split_once('"')?;
@@ -85,13 +126,11 @@ pub fn parse_dispatch(fnc_mod_rs: &Path) -> Result<BTreeMap<String, String>, Str
     for line in source.lines() {
         let trimmed = line.trim();
         // `"string::len" => string::len,`
-        // `exp(Files) "file::put" => file::put((stk, ctx)).await,`
+        // `"array::all" => array::all(Some(&ev)).await,`
         let Some(rest) = trimmed.split_once('"') else {
             continue;
         };
-        // Only the capability wrapper may precede the literal.
-        let before = rest.0.trim();
-        if !before.is_empty() && !before.starts_with("exp(") {
+        if !rest.0.trim().is_empty() {
             continue;
         }
         let Some((name, after)) = rest.1.split_once('"') else {
@@ -183,8 +222,10 @@ mod tests {
 
     #[test]
     fn a_function_entry_is_read() {
-        let entries =
-            parse_from_str("UniCase::ascii(\"array::at\") => (PathKind::Function, None, FIRST),");
+        let entries = paths_from_source(
+            "UniCase::ascii(\"array::at\") => (PathKind::Function, None, FIRST),",
+        )
+        .unwrap();
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].name, "array::at");
         assert!(entries[0].is_function);
@@ -193,29 +234,33 @@ mod tests {
 
     #[test]
     fn a_constant_entry_is_marked_as_not_a_function() {
-        let entries = parse_from_str(
+        let entries = paths_from_source(
             "UniCase::ascii(\"math::PI\") => (PathKind::Constant(Constant::MathPi), None, FIRST),",
-        );
+        )
+        .unwrap();
         assert!(!entries[0].is_function);
     }
 
     #[test]
     fn a_renamed_entry_keeps_its_previous_spelling() {
-        let entries = parse_from_str(
+        let entries = paths_from_source(
             "UniCase::ascii(\"duration::from_days\") => (PathKind::Function, Some(UniCase::ascii(\"duration::from::days\")), FIRST),",
-        );
+        )
+        .unwrap();
         assert_eq!(
             entries[0].previous_name.as_deref(),
             Some("duration::from::days")
         );
     }
 
-    fn parse_from_str(source: &str) -> Vec<PathEntry> {
-        let dir = std::env::temp_dir().join(format!("xtask-paths-{}", source.len()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let file = dir.join("builtin.rs");
-        std::fs::write(&file, source).unwrap();
-        parse_paths(&file).unwrap()
+    #[test]
+    fn an_entry_from_a_later_release_stops_the_run() {
+        let error = paths_from_source(
+            "UniCase::ascii(\"array::at\") => (PathKind::Function, None, FIRST),
+            UniCase::ascii(\"array::new\") => (PathKind::Function, None, Release::V4_1),",
+        )
+        .unwrap_err();
+        assert!(error.ends_with(": array::new"), "{error}");
     }
 
     #[test]

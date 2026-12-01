@@ -92,8 +92,9 @@ pub struct GeneratedFunction {
     pub name: &'static str,
     pub params: &'static [GeneratedParam],
     pub is_async: bool,
-    /// The parser accepts this name but no dispatch arm implements it in call
-    /// form, so a query using it parses and then fails at run time.
+    /// The parser accepts this name but neither the engine's function registry
+    /// nor a dispatch arm implements it in call form, so a query using it parses
+    /// and then fails at run time.
     pub not_callable: bool,
     /// True when the generator read this function's implementation.
     ///

@@ -49,8 +49,15 @@ pub struct Receiver {
 pub fn parse(method_rs: &Path) -> Result<Vec<Receiver>, String> {
     let source = std::fs::read_to_string(method_rs)
         .map_err(|error| format!("cannot read {}: {error}", method_rs.display()))?;
-    let file = syn::parse_file(&source)
-        .map_err(|error| format!("cannot parse {}: {error}", method_rs.display()))?;
+    parse_source(&source).map_err(|error| format!("{}: {error}", method_rs.display()))
+}
+
+/// The typed registrations the engine makes today, give or take. The floor
+/// catches a partial loss that leaves every kind with at least one method.
+const TYPED_REGISTRATIONS_FLOOR: usize = 280;
+
+fn parse_source(source: &str) -> Result<Vec<Receiver>, String> {
+    let file = syn::parse_file(source).map_err(|error| format!("cannot parse: {error}"))?;
     let registry = file
         .items
         .iter()
@@ -58,26 +65,40 @@ pub fn parse(method_rs: &Path) -> Result<Vec<Receiver>, String> {
             Item::Fn(function) if function.sig.ident == "build_method_registry" => Some(function),
             _ => None,
         })
-        .ok_or_else(|| {
-            format!(
-                "no `fn build_method_registry` in {} — the engine's method dispatch moved",
-                method_rs.display()
-            )
-        })?;
+        .ok_or("no `fn build_method_registry` — the engine's method dispatch moved")?;
+    // Every kind the engine classifies a receiver into. Each has typed methods,
+    // so a kind with none means the scan missed its registrations.
+    let kinds: Vec<String> = file
+        .items
+        .iter()
+        .find_map(|item| match item {
+            Item::Enum(definition) if definition.ident == "ValueKind" => Some(
+                definition
+                    .variants
+                    .iter()
+                    .map(|variant| variant.ident.to_string())
+                    .collect(),
+            ),
+            _ => None,
+        })
+        .ok_or("no `enum ValueKind` — the engine's receiver kinds moved")?;
 
     let mut calls = Vec::new();
     registrations(registry.block.to_token_stream(), &mut calls);
 
     let mut generic: BTreeMap<String, String> = BTreeMap::new();
     let mut typed: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
+    let mut typed_registrations = 0;
     for (register, args) in calls {
         let strings = string_literals(args.clone());
         match (register.as_str(), strings.as_slice(), value_kind(args)) {
+            // A later fallback replaces an earlier one.
             ("register_generic", [method, function], None) => {
                 generic.insert(method.clone(), function.clone());
             }
             // The engine checks typed implementations in order, so the first wins.
             ("register_typed", [method, function], Some(kind)) => {
+                typed_registrations += 1;
                 typed
                     .entry(kind)
                     .or_default()
@@ -85,22 +106,47 @@ pub fn parse(method_rs: &Path) -> Result<Vec<Receiver>, String> {
                     .or_insert_with(|| function.clone());
             }
             // The alias becomes a copy of the target, replacing whatever it held.
+            // With no target the engine does nothing.
             ("register_alias", [alias, target], None) => {
-                for table in std::iter::once(&mut generic).chain(typed.values_mut()) {
-                    match table.get(target).cloned() {
-                        Some(function) => table.insert(alias.clone(), function),
-                        None => table.remove(alias),
-                    };
+                let exists = std::iter::once(&generic)
+                    .chain(typed.values())
+                    .any(|table| table.contains_key(target));
+                if exists {
+                    for table in std::iter::once(&mut generic).chain(typed.values_mut()) {
+                        match table.get(target).cloned() {
+                            Some(function) => table.insert(alias.clone(), function),
+                            None => table.remove(alias),
+                        };
+                    }
                 }
             }
             _ => {
                 return Err(format!(
-                    "unrecognised method registration `{register}({})` in {}",
-                    strings.join(", "),
-                    method_rs.display()
+                    "unrecognised method registration `{register}({})`",
+                    strings.join(", ")
                 ));
             }
         }
+    }
+
+    let untabled: Vec<&str> = kinds
+        .iter()
+        .filter(|kind| !typed.contains_key(*kind))
+        .map(String::as_str)
+        .collect();
+    if !untabled.is_empty() {
+        return Err(format!(
+            "no typed method for {} — the engine's registration layout probably \
+             changed, so the tables are not trustworthy",
+            untabled.join(", ")
+        ));
+    }
+    if typed_registrations < TYPED_REGISTRATIONS_FLOOR {
+        return Err(format!(
+            "read only {typed_registrations} typed method registrations, expected \
+             about 316 — the engine's registration layout probably changed, so the \
+             tables are not trustworthy"
+        ));
     }
 
     let arms = |table: BTreeMap<String, String>| {
@@ -130,21 +176,6 @@ pub fn parse(method_rs: &Path) -> Result<Vec<Receiver>, String> {
         kind: String::new(),
         methods: arms(generic),
     });
-
-    if receivers.len() < 11 {
-        return Err(format!(
-            "found only {} receiver tables, expected at least 11",
-            receivers.len()
-        ));
-    }
-    let total: usize = receivers.iter().map(|entry| entry.methods.len()).sum();
-    if total < 700 {
-        return Err(format!(
-            "read only {total} method arms, expected about 820 — the engine's \
-             dispatch layout probably changed, so the tables are not trustworthy"
-        ));
-    }
-
     Ok(receivers)
 }
 
@@ -201,65 +232,112 @@ fn value_kind(tokens: TokenStream) -> Option<String> {
 mod tests {
     use super::*;
 
+    const KINDS: &[&str] = &["Array", "File", "Record", "String"];
+
+    /// A registry over [`KINDS`], with enough typed filler to pass the gates
+    /// ahead of `body`.
+    fn registry(kinds: &[&str], body: &str) -> String {
+        let filler: String = (0..TYPED_REGISTRATIONS_FLOOR)
+            .map(|n| {
+                let kind = kinds[n % kinds.len()];
+                format!("m.register_typed(\"f{n}\", ValueKind::{kind}, get(funcs, \"x::f{n}\"));")
+            })
+            .collect();
+        format!(
+            "pub enum ValueKind {{ {} }}
+            pub fn build_method_registry(funcs: &F) -> M {{ {filler} {body} m }}",
+            kinds.join(", ")
+        )
+    }
+
+    /// The function `method` runs on a `kind` receiver.
+    fn lookup(receivers: &[Receiver], kind: &str, method: &str) -> Option<String> {
+        receivers
+            .iter()
+            .find(|receiver| receiver.kind == kind)?
+            .methods
+            .iter()
+            .find(|arm| arm.method == method)
+            .map(|arm| arm.function.clone())
+    }
+
     #[test]
     fn a_typed_method_wins_and_an_alias_copies_its_target() {
-        let dir = std::env::temp_dir().join("xtask-methods");
-        std::fs::create_dir_all(&dir).unwrap();
-        let file = dir.join("method.rs");
-        let tables: String = ["Array", "Bytes", "Datetime", "Duration", "File", "Geometry"]
+        let receivers = parse_source(&registry(
+            KINDS,
+            "m.register_generic(\"to_string\", get(funcs, \"type::string\"));
+            m.register_typed(
+                \"to_string\",
+                ValueKind::Array,
+                get(funcs, \"array::to_string\"),
+            );
+            m.register_typed(\"len\", ValueKind::Array, get(funcs, \"array::len\"));
+            m.register_typed(\"len\", ValueKind::Record, get(funcs, \"record::len\"));
+            if funcs.get(\"file::bucket\").is_some() {
+                m.register_typed(\"bucket\", ValueKind::File, get(funcs, \"file::bucket\"));
+            }
+            m.register_alias(\"size\", \"len\");",
+        ))
+        .unwrap();
+
+        let found = |kind: &str, method: &str| lookup(&receivers, kind, method);
+        assert_eq!(
+            found("Array", "to_string").as_deref(),
+            Some("array::to_string")
+        );
+        assert_eq!(
+            found("RecordId", "to_string").as_deref(),
+            Some("type::string")
+        );
+        assert_eq!(found("", "to_string").as_deref(), Some("type::string"));
+        assert_eq!(found("Array", "size").as_deref(), Some("array::len"));
+        assert_eq!(found("RecordId", "size").as_deref(), Some("record::len"));
+        assert_eq!(found("String", "size"), None);
+        assert_eq!(found("File", "bucket").as_deref(), Some("file::bucket"));
+    }
+
+    #[test]
+    fn registration_order_follows_the_engine() {
+        let receivers = parse_source(&registry(
+            KINDS,
+            "m.register_typed(\"pick\", ValueKind::String, get(funcs, \"first::pick\"));
+            m.register_typed(\"pick\", ValueKind::String, get(funcs, \"second::pick\"));
+            m.register_generic(\"swap\", get(funcs, \"first::swap\"));
+            m.register_generic(\"swap\", get(funcs, \"second::swap\"));
+            m.register_generic(\"keep\", get(funcs, \"type::keep\"));
+            m.register_alias(\"keep\", \"missing\");",
+        ))
+        .unwrap();
+
+        let found = |kind: &str, method: &str| lookup(&receivers, kind, method);
+        // The first typed implementation wins, the last fallback wins, and an
+        // alias of nothing leaves the name alone.
+        assert_eq!(found("String", "pick").as_deref(), Some("first::pick"));
+        assert_eq!(found("", "swap").as_deref(), Some("second::swap"));
+        assert_eq!(found("", "keep").as_deref(), Some("type::keep"));
+    }
+
+    #[test]
+    fn a_kind_with_no_typed_method_stops_the_run() {
+        let source = registry(KINDS, "").replace("String }", "String, Interval }");
+        let error = parse_source(&source).unwrap_err();
+        assert!(error.contains("no typed method for Interval"), "{error}");
+    }
+
+    #[test]
+    fn too_few_typed_registrations_stop_the_run() {
+        let typed: String = KINDS
             .iter()
-            .chain(&["Number", "Object", "Record", "Set", "String"])
             .map(|kind| {
                 format!("m.register_typed(\"len\", ValueKind::{kind}, get(funcs, \"x::len\"));")
             })
             .collect();
-        let generic: String = (0..70)
-            .map(|n| format!("m.register_generic(\"g{n}\", get(funcs, \"type::g{n}\"));"))
-            .collect();
-        std::fs::write(
-            &file,
-            format!(
-                "fn build_method_registry(funcs: &F) -> M {{
-                    {generic}
-                    m.register_generic(\"to_string\", get(funcs, \"type::string\"));
-                    m.register_typed(
-                        \"to_string\",
-                        ValueKind::Array,
-                        get(funcs, \"array::to_string\"),
-                    );
-                    {tables}
-                    if funcs.get(\"file::bucket\").is_some() {{
-                        m.register_typed(\"bucket\", ValueKind::File, get(funcs, \"file::bucket\"));
-                    }}
-                    m.register_alias(\"size\", \"len\");
-                    m
-                }}"
-            ),
-        )
-        .unwrap();
-
-        let receivers = parse(&file).unwrap();
-        let table = |kind: &str| {
-            let receiver = receivers.iter().find(|entry| entry.kind == kind).unwrap();
-            let lookup = |method: &str| {
-                receiver
-                    .methods
-                    .iter()
-                    .find(|arm| arm.method == method)
-                    .map(|arm| arm.function.clone())
-            };
-            (lookup("to_string"), lookup("size"), lookup("bucket"))
-        };
-
-        assert_eq!(
-            table("Array"),
-            (Some("array::to_string".into()), Some("x::len".into()), None)
+        let source = format!(
+            "pub enum ValueKind {{ {} }}
+            pub fn build_method_registry(funcs: &F) -> M {{ {typed} m }}",
+            KINDS.join(", ")
         );
-        assert_eq!(
-            table("RecordId"),
-            (Some("type::string".into()), Some("x::len".into()), None)
-        );
-        assert_eq!(table("File").2.as_deref(), Some("file::bucket"));
-        assert_eq!(table(""), (Some("type::string".into()), None, None));
+        let error = parse_source(&source).unwrap_err();
+        assert!(error.contains("read only 4 typed"), "{error}");
     }
 }

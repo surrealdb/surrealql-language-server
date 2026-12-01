@@ -7268,19 +7268,22 @@ pub const RENAMED_FUNCTIONS: &[(&str, &str)] = &[
     ("type::thing", "type::record"),
 ];
 
-/// Names the parser accepts that no dispatch arm implements in call form. A
-/// query using one parses and then fails at run time. 0 entries.
+/// Names the parser accepts that neither the function registry nor a dispatch
+/// arm implements in call form. A query using one parses and then fails at
+/// run time. 0 entries.
 pub const PARSES_BUT_NOT_CALLABLE: &[&str] = &[];
 /// Which function a `value.method()` call dispatches to, per receiver.
 ///
-/// Read from `fnc::idiom` in `fnc/mod.rs`. The mapping is **not**
-/// `<receiver>::<method>`: `Number` dispatches into `math::`, `Geometry` into
-/// `geo::` and `Datetime` into `time::`, and 52 names flatten a path, so that
-/// `is_alphanum` is `string::is::alphanum`.
+/// Read from `build_method_registry` in `exec/function/method.rs`. The
+/// mapping is **not** `<receiver>::<method>`: `Number` dispatches into
+/// `math::`, `Geometry` into `geo::` and `Datetime` into `time::`, and
+/// `to_float` is `type::float`.
 ///
-/// Each receiver's list is complete rather than layered over a shared block.
-/// `String` shadows four of the common arms with different arities and drops
-/// `is_set` altogether, so a default-plus-overrides model would be wrong.
+/// Each receiver's list is complete: the engine's generic methods, with that
+/// receiver's typed methods in place of any of the same name. `String`
+/// replaces some generic methods, and `is_datetime` changes arity there, so
+/// a lookup must use the receiver's own list. The empty kind is the list
+/// for receivers with no typed methods.
 ///
 /// 16 receivers, 1215 arms.
 pub const GENERATED_RECEIVERS: &[GeneratedReceiver] = &[
