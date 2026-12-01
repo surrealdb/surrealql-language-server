@@ -5,10 +5,6 @@
 //! (`surrealdb-core/src/syn/parser/kind.rs:218`), so an unrecognised word is a
 //! parse failure in the engine and the query never runs.
 //!
-//! SurrealDB 4.0 reads any other word as a type declared with `DEFINE TYPE`
-//! (`named_kind` in `surrealdb/parser-next/src/parse/kind.rs`). The pinned
-//! grammar does not parse `DEFINE TYPE`, so this module still reports such a word.
-//!
 //! That is the whole reason this module can be certain where
 //! [`crate::semantic::assign`] deliberately is not. `assign` answers "is this
 //! coercion safe to judge?", and its doc comment requires silence on an
@@ -18,6 +14,12 @@
 //! finite keyword table rather than an inference. The two must not be merged:
 //! [`PRIMITIVES`](crate::semantic::assign) is a coercion allowlist and diverges
 //! from this list on purpose.
+//!
+//! One limit: SurrealDB 4.0 reads any other word as the name of a type declared
+//! with `DEFINE TYPE` (`named_kind` in `surrealdb/parser-next/src/parse/kind.rs`),
+//! so in 4.0 the set of type names is no longer closed. The pinned grammar does
+//! not parse `DEFINE TYPE`, so this module knows no declared type and still
+//! reports such a word.
 
 /// The type names SurrealDB's kind grammar accepts.
 ///
@@ -26,7 +28,7 @@
 /// at a time against a live engine (version 3.2.3). The sized and calendar names
 /// (`i8` … `u64`, `f16` … `f64`, `bigdecimal`, `date`, `time`, `timestamp`,
 /// `interval`, `enum`) and the `tb` alias of `table` come from `concrete_kind` in
-/// SurrealDB 4.0.1 (`surrealdb/parser-next/src/parse/kind.rs:376-491`).
+/// SurrealDB 4.0.1 (`surrealdb/parser-next/src/parse/kind.rs:376-492`).
 ///
 /// Two entries need a word of explanation:
 ///
