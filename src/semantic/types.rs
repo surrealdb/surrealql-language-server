@@ -33,6 +33,17 @@ pub enum QueryAction {
     Execute,
 }
 
+impl QueryAction {
+    /// The actions a table's `PERMISSIONS` can name. An action with no rule is
+    /// `NONE` in the engine.
+    pub const TABLE: &'static [Self] = &[Self::Select, Self::Create, Self::Update, Self::Delete];
+    /// The actions a field's `PERMISSIONS` can name. The engine rejects `FOR
+    /// delete` on a field, and an action with no rule is `FULL`.
+    pub const FIELD: &'static [Self] = &[Self::Select, Self::Create, Self::Update];
+    /// The action a function's `PERMISSIONS` covers.
+    pub const FUNCTION: &'static [Self] = &[Self::Execute];
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct InferenceFact {
     pub confidence: f32,

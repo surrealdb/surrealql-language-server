@@ -11,10 +11,30 @@
   the clause in the shape of an older grammar, so it found no actions and no
   `FULL` or `NONE`. A SCHEMALESS table showed no warning only because the
   default `analysis.schemalessDiagnostics` hides `permission-unknown` there.
-  Now `FULL` allows the write and a `WHERE` rule stays `permission-unknown`.
-  `PERMISSIONS NONE` now reports `permission-denied`, an error, where it
-  reported a `permission-unknown` warning. A table's hover shows `public` for
-  `PERMISSIONS FULL`, where it showed `gated`.
+  Now the table's rules decide a write, as in the engine:
+  - `FULL` allows it. When two groups name one action, the last one wins.
+  - `NONE` and a `$auth.roles` rule give `permission-denied` or nothing for
+    an auth context you set in `authContexts`. Without one, they give
+    `permission-unknown`: the built-in `viewer` context does not say whether
+    a record user or a root, namespace or database user runs the query, and
+    those bypass table permissions.
+  - Any other `WHERE` rule stays `permission-unknown`.
+  - A field's rule takes no part. The engine keeps a denied field's old
+    value and lets the write through.
+- **A field's `PERMISSIONS FOR delete` passed `check`.** SurrealDB refuses to
+  parse it ("Can't define permission DELETE for fields"). It is now a `parse`
+  error.
+- **An unfinished `PERMISSIONS FOR create` read as `NONE`.** The analyzer
+  took tree-sitter's MISSING placeholder for the keyword.
+- **The hover's `Permissions:` line.** A table is `public` when `FULL`
+  covers every action, and `gated` when one action is left out, because that
+  action is `NONE`. `PERMISSIONS FULL` showed `gated`.
+
+### Compatibility
+
+- `check` exits 1 for a write that a `NONE` or `$auth.roles` table rule
+  denies to an auth context set in `authContexts`. That write gave a
+  `permission-unknown` warning before.
 
 ## 0.6.4 — 2026-11-17
 
