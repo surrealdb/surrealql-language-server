@@ -410,13 +410,15 @@ fn extract_table(
         name: name.clone(),
         schema_mode,
         comment: extract_comment(node, source, lines),
+        // Each `PERMISSIONS` clause replaces the whole set, so the last one
+        // counts. The same holds for a field and a function.
         permissions: children
             .iter()
-            .filter(|child| child.kind() == k::PERMISSIONS_FOR_CLAUSE)
-            .flat_map(|child| {
+            .rfind(|child| child.kind() == k::PERMISSIONS_FOR_CLAUSE)
+            .map(|child| {
                 parse_permission_rules(*child, QueryAction::TABLE, source, lines, origin, uri)
             })
-            .collect(),
+            .unwrap_or_default(),
         origin,
         explicit: true,
         inference: None,
@@ -544,11 +546,11 @@ fn extract_field(
         comment: extract_comment(node, source, lines),
         permissions: children
             .iter()
-            .filter(|child| child.kind() == k::PERMISSIONS_FOR_CLAUSE)
-            .flat_map(|child| {
+            .rfind(|child| child.kind() == k::PERMISSIONS_FOR_CLAUSE)
+            .map(|child| {
                 parse_permission_rules(*child, QueryAction::FIELD, source, lines, origin, uri)
             })
-            .collect(),
+            .unwrap_or_default(),
         origin,
         explicit: true,
         inference: None,
@@ -684,11 +686,11 @@ fn extract_function(
 
     let permissions = children
         .iter()
-        .filter(|child| child.kind() == k::PERMISSIONS_BASIC_CLAUSE)
-        .flat_map(|child| {
+        .rfind(|child| child.kind() == k::PERMISSIONS_BASIC_CLAUSE)
+        .map(|child| {
             parse_permission_rules(*child, QueryAction::FUNCTION, source, lines, origin, uri)
         })
-        .collect::<Vec<_>>();
+        .unwrap_or_default();
 
     let body_node = children
         .iter()
@@ -1335,8 +1337,8 @@ fn type_expr_of(node: Node<'_>, source: &str) -> Option<TypeExpr> {
 /// One rule per `FOR …` group of a `PERMISSIONS` clause, or one rule for a
 /// bare `PERMISSIONS FULL | NONE | WHERE …`. A bare clause covers all of
 /// `actions`; a group covers the ones it names out of `actions`, so a field's
-/// `FOR delete` (a parse error in the engine, reported by the syntax pass)
-/// gives no rule.
+/// `FOR delete` (a parse error in a `DEFINE FIELD`, reported by the syntax
+/// pass) gives no rule.
 fn parse_permission_rules(
     clause: Node<'_>,
     actions: &[QueryAction],
@@ -2036,8 +2038,11 @@ fn field_delete_permission_diagnostic(
     lines: &LineIndex,
     group: Node<'_>,
 ) -> Option<Diagnostic> {
+    // `ALTER FIELD` takes `FOR delete`: the engine checks only `DEFINE FIELD`.
     let statement = group.parent()?.parent()?;
-    if define_form(statement, source).as_deref() != Some("field") {
+    if statement.kind() != k::DEFINE_STATEMENT
+        || define_form(statement, source).as_deref() != Some("field")
+    {
         return None;
     }
     let delete = k::named_children(group)
@@ -3489,27 +3494,49 @@ mod tests {
         );
     }
 
-    /// The engine refuses to parse `FOR delete` in a field's `PERMISSIONS`.
+    /// The engine refuses to parse `FOR delete` in a `DEFINE FIELD`'s
+    /// `PERMISSIONS`. It accepts one in an `ALTER FIELD` or a table.
     #[test]
     fn delete_permission_on_a_field_is_a_parse_error() {
+        let analysis = analyze("DEFINE FIELD f ON t PERMISSIONS FOR select, delete FULL;");
+        let messages: Vec<_> = analysis
+            .syntax_diagnostics
+            .iter()
+            .map(|diagnostic| diagnostic.message.as_str())
+            .collect();
+        assert_eq!(messages, vec!["Can't define permission DELETE for fields."]);
         for source in [
-            "DEFINE FIELD f ON t PERMISSIONS FOR select, delete FULL;",
             "ALTER FIELD f ON t PERMISSIONS FOR delete FULL;",
+            "DEFINE TABLE t PERMISSIONS FOR delete FULL;",
         ] {
-            let analysis = analyze(source);
-            let messages: Vec<_> = analysis
-                .syntax_diagnostics
-                .iter()
-                .map(|diagnostic| diagnostic.message.as_str())
-                .collect();
-            assert_eq!(
-                messages,
-                vec!["Can't define permission DELETE for fields."],
-                "{source}"
-            );
+            assert!(analyze(source).syntax_diagnostics.is_empty(), "{source}");
         }
-        let table = analyze("DEFINE TABLE t PERMISSIONS FOR delete FULL;");
-        assert!(table.syntax_diagnostics.is_empty());
+    }
+
+    /// Each `PERMISSIONS` clause replaces the whole set in the engine, so a
+    /// `DEFINE` with two keeps only the last.
+    #[test]
+    fn the_last_permissions_clause_counts() {
+        use QueryAction::{Create, Execute};
+
+        let analysis = analyze(
+            "DEFINE TABLE t PERMISSIONS FOR select FULL PERMISSIONS FOR create FULL;
+             DEFINE FIELD f ON t PERMISSIONS FULL PERMISSIONS FOR create NONE;
+             DEFINE FUNCTION fn::g() { RETURN 1; } PERMISSIONS FULL PERMISSIONS NONE;",
+        );
+        assert!(analysis.syntax_diagnostics.is_empty());
+        assert_eq!(
+            rule_shapes(&analysis.tables[0].permissions),
+            vec![(vec![Create], PermissionMode::Full)]
+        );
+        assert_eq!(
+            rule_shapes(&analysis.fields[0].permissions),
+            vec![(vec![Create], PermissionMode::None)]
+        );
+        assert_eq!(
+            rule_shapes(&analysis.functions[0].permissions),
+            vec![(vec![Execute], PermissionMode::None)]
+        );
     }
 
     #[test]
