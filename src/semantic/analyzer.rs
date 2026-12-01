@@ -527,7 +527,7 @@ fn extract_permission_alter(
     analysis: &mut DocumentAnalysis,
 ) {
     let children = k::named_children(node);
-    // Each `PERMISSIONS` clause replaces the whole set, so the last one counts.
+    // The last clause counts, as for a DEFINE.
     let Some(clause) = children
         .iter()
         .rfind(|child| child.kind() == k::PERMISSIONS_FOR_CLAUSE)
@@ -3630,7 +3630,8 @@ mod tests {
     /// same action sets as `DEFINE`, as the engine stores them:
     /// - An `ALTER` with no `PERMISSIONS` records nothing.
     /// - The last of two `PERMISSIONS` clauses replaces the first.
-    /// - The field actions an `ALTER FIELD` leaves out become `NONE`.
+    /// - The field actions an `ALTER FIELD` leaves out become `NONE`. A
+    ///   `FOR delete` group, valid in an `ALTER FIELD`, names none of them.
     /// - A later `DEFINE` of the same table or field in the document drops the
     ///   `ALTER`.
     #[test]
@@ -3642,6 +3643,7 @@ mod tests {
              ALTER FIELD a.b ON TABLE t PERMISSIONS FULL;
              ALTER TABLE t COMMENT 'no permissions';
              ALTER FIELD IF EXISTS c ON t PERMISSIONS FOR select FULL;
+             ALTER FIELD e ON t PERMISSIONS FOR delete FULL;
              ALTER TABLE u PERMISSIONS FULL;
              ALTER FIELD d ON u PERMISSIONS FULL;
              DEFINE TABLE OVERWRITE u;
@@ -3675,11 +3677,16 @@ mod tests {
                         (vec![Select], PermissionMode::Full)
                     ]
                 ),
+                (
+                    "t",
+                    Some("e"),
+                    vec![(vec![Select, Create, Update], PermissionMode::None)]
+                ),
             ]
         );
         assert!(analysis.syntax_diagnostics.is_empty());
         // An ALTER is still a document symbol.
-        assert_eq!(analysis.document_symbols.len(), 8);
+        assert_eq!(analysis.document_symbols.len(), 9);
     }
 
     #[test]
