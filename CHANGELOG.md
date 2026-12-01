@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### Fixed
+
+- **The "Add PERMISSIONS clause to table" code action wrote a clause that
+  does not parse, and that opened the table to reads.** It inserted
+  `PERMISSIONS FOR select FULL, create NONE, update NONE, delete NONE`,
+  which SurrealDB and the grammar both reject: every group needs its own
+  `FOR`. Fixed by hand, that clause also let every record user select from
+  a table that had denied them, because a table with no PERMISSIONS clause
+  is `PERMISSIONS NONE`. It now inserts `PERMISSIONS FOR select NONE, FOR
+  create NONE, FOR update NONE, FOR delete NONE`: the same access the table
+  had, with one group per action to edit.
+
 ## 0.6.4 — 2026-11-17
 
 ### Grammar
