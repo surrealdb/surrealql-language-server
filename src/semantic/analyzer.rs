@@ -13,8 +13,8 @@ use crate::semantic::type_name;
 use crate::semantic::types::{
     AccessDef, AnalyzerDef, DocumentAnalysis, EdgeObservation, EventDef, FieldDef, FunctionDef,
     FunctionLanguage, FunctionParam, IndexDef, InferenceFact, MergedSemanticModel, NamedRange,
-    ParamDef, PermissionMode, PermissionRule, QueryAction, QueryFact, RelationDef, SymbolOrigin,
-    SymbolReference, TableDef, TargetResolution,
+    ParamDef, PermissionAlter, PermissionMode, PermissionRule, QueryAction, QueryFact, RelationDef,
+    SymbolOrigin, SymbolReference, TableDef, TargetResolution,
 };
 
 pub fn analyze_document(uri: Uri, text: &str, origin: SymbolOrigin) -> Option<DocumentAnalysis> {
@@ -68,6 +68,7 @@ pub fn analyze_document_with_limit(
         params: Vec::new(),
         accesses: Vec::new(),
         analyzers: Vec::new(),
+        permission_alters: Vec::new(),
         query_facts: Vec::with_capacity(statement_hint),
         // Most documents hold no RELATE at all, so this one starts empty
         // rather than at the statement hint.
@@ -316,6 +317,13 @@ fn collect_statements(
             extract_query_fact(node, source, lines, uri, QueryAction::Create, analysis);
             return;
         }
+        k::ALTER_STATEMENT => {
+            extract_permission_alter(node, source, lines, uri, origin, analysis);
+            if let Some(symbol) = statement_symbol(node, source, lines, uri) {
+                analysis.document_symbols.push(symbol);
+            }
+            return;
+        }
         // Control-flow and binding statements are *containers*: their
         // bodies hold the statements we actually care about. Record a
         // symbol for the statement itself, then keep descending — the old
@@ -499,6 +507,55 @@ fn parse_relation_clause(clause: Node<'_>, source: &str) -> Option<RelationDef> 
     }
 
     is_relation.then_some(relation)
+}
+
+/// `ALTER TABLE t PERMISSIONS …` or `ALTER FIELD f ON t PERMISSIONS …`. The
+/// other `ALTER` clauses are not read.
+fn extract_permission_alter(
+    node: Node<'_>,
+    source: &str,
+    lines: &LineIndex,
+    uri: &Uri,
+    origin: SymbolOrigin,
+    analysis: &mut DocumentAnalysis,
+) {
+    let children = k::named_children(node);
+    let Some(clause) = children
+        .iter()
+        .find(|child| child.kind() == k::PERMISSIONS_FOR_CLAUSE)
+    else {
+        return;
+    };
+    let (table, field, actions) = match define_form(node, source).as_deref() {
+        Some("table") => (
+            children
+                .iter()
+                .find(|child| child.kind() == k::IDENT)
+                .and_then(|child| text_of(source, *child)),
+            None,
+            QueryAction::TABLE,
+        ),
+        Some("field") => (
+            children
+                .iter()
+                .find(|child| child.kind() == k::ON_TABLE_CLAUSE)
+                .and_then(|child| identifier_from_on_table_clause(*child, source)),
+            children
+                .iter()
+                .find(|child| matches!(child.kind(), k::IDIOM | k::PATH | k::IDENT))
+                .and_then(|child| k::dotted_name(source, *child)),
+            QueryAction::FIELD,
+        ),
+        _ => return,
+    };
+    let Some(table) = table else {
+        return;
+    };
+    analysis.permission_alters.push(PermissionAlter {
+        table,
+        field,
+        permissions: parse_permission_rules(*clause, actions, source, lines, origin, uri),
+    });
 }
 
 fn extract_field(
@@ -3510,6 +3567,44 @@ mod tests {
         }
         let table = analyze("DEFINE TABLE t PERMISSIONS FOR delete FULL;");
         assert!(table.syntax_diagnostics.is_empty());
+    }
+
+    /// `ALTER TABLE` and `ALTER FIELD` record their `PERMISSIONS`, with the
+    /// same action sets as `DEFINE`. An `ALTER` with no `PERMISSIONS` records
+    /// nothing.
+    #[test]
+    fn reads_alter_permission_clauses() {
+        use QueryAction::{Create, Select, Update};
+
+        let analysis = analyze(
+            "ALTER TABLE IF EXISTS t SCHEMAFULL PERMISSIONS FOR create NONE;
+             ALTER FIELD a.b ON TABLE t PERMISSIONS FULL;
+             ALTER TABLE t COMMENT 'no permissions';",
+        );
+        let alters: Vec<_> = analysis
+            .permission_alters
+            .iter()
+            .map(|alter| {
+                (
+                    alter.table.as_str(),
+                    alter.field.as_deref(),
+                    rule_shapes(&alter.permissions),
+                )
+            })
+            .collect();
+        assert_eq!(
+            alters,
+            vec![
+                ("t", None, vec![(vec![Create], PermissionMode::None)]),
+                (
+                    "t",
+                    Some("a.b"),
+                    vec![(vec![Select, Create, Update], PermissionMode::Full)]
+                ),
+            ]
+        );
+        // An ALTER is still a document symbol.
+        assert_eq!(analysis.document_symbols.len(), 3);
     }
 
     #[test]

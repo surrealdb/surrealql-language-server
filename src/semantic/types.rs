@@ -67,6 +67,16 @@ pub struct PermissionRule {
     pub location: Option<Location>,
 }
 
+/// `ALTER TABLE t PERMISSIONS …` or `ALTER FIELD f ON t PERMISSIONS …`. As in
+/// the engine, its rules replace the defined table's or field's whole set.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PermissionAlter {
+    pub table: String,
+    /// `None` for `ALTER TABLE`.
+    pub field: Option<String>,
+    pub permissions: Vec<PermissionRule>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FieldDef {
     pub table: String,
@@ -292,6 +302,9 @@ pub struct DocumentAnalysis {
     pub params: Vec<ParamDef>,
     pub accesses: Vec<AccessDef>,
     pub analyzers: Vec<AnalyzerDef>,
+    /// Every `ALTER TABLE/FIELD … PERMISSIONS` in this document, in source
+    /// order. The merged model applies them after every `DEFINE`.
+    pub permission_alters: Vec<PermissionAlter>,
     pub query_facts: Vec<QueryFact>,
     /// Every `RELATE a->edge->b` this document writes, in source order.
     pub edge_observations: Vec<EdgeObservation>,

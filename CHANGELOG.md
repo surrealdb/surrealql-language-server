@@ -29,6 +29,12 @@
 - **The hover's `Permissions:` line.** A table is `public` when `FULL`
   covers every action, and `gated` when one action is left out, because that
   action is `NONE`. `PERMISSIONS FULL` showed `gated`.
+- **`ALTER TABLE … PERMISSIONS` and `ALTER FIELD … PERMISSIONS` were
+  ignored.** `DEFINE TABLE t; ALTER TABLE t PERMISSIONS FULL; CREATE t;` still
+  reported `permission-unknown`. An `ALTER` now replaces the defined table's or
+  field's whole rule set, as in the engine, in the same file or in another
+  workspace file. It applies after every `DEFINE`; when two files alter one
+  table, the later path wins. The other `ALTER` clauses are still not read.
 
 ### Compatibility
 
