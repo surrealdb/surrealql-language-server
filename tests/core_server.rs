@@ -2463,7 +2463,8 @@ async fn the_permission_posture_reads_the_parsed_clause() {
 }
 
 /// An `ALTER … PERMISSIONS` in another document replaces the rules that the
-/// table and field hovers report.
+/// table and field hovers report. Unlike `DEFINE FIELD`, an `ALTER FIELD`
+/// makes the actions it leaves out `NONE`, so the field turns `gated`.
 #[tokio::test]
 async fn an_alter_in_another_document_changes_the_posture() {
     let (core, _, _) = core_with(Default::default(), Default::default());
@@ -2484,7 +2485,7 @@ async fn an_alter_in_another_document_changes_the_posture() {
         &core,
         "alter.surql",
         "ALTER TABLE t PERMISSIONS FOR select FULL;\n\
-         ALTER FIELD name ON t PERMISSIONS FOR select NONE;\n",
+         ALTER FIELD name ON t PERMISSIONS FOR select FULL;\n",
     )
     .await;
     for character in [8, 17] {

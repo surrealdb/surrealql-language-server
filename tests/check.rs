@@ -600,4 +600,21 @@ fn alter_table_permissions_replace_the_defined_rules() {
         text.contains("warning[permission-unknown]: No explicit permission rule found for CREATE"),
         "{text}"
     );
+
+    // The engine rejects an ALTER of a table that nothing defines, and a
+    // later DEFINE in the same file replaces an earlier ALTER.
+    for (source, expected) in [
+        (
+            "ALTER TABLE t PERMISSIONS NONE;\nCREATE t;\n",
+            "warning[permission-unknown]: No explicit permission rule found for CREATE",
+        ),
+        (
+            "ALTER TABLE t PERMISSIONS NONE;\nDEFINE TABLE t PERMISSIONS FULL;\nCREATE t;\n",
+            "0 errors, 0 warnings",
+        ),
+    ] {
+        let (code, text) = check_source(&dir, source, &["--config", "member.json"]);
+        assert_eq!(code, 0, "{source}\n{text}");
+        assert!(text.contains(expected), "{source}\n{text}");
+    }
 }

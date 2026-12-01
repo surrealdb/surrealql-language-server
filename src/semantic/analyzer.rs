@@ -446,6 +446,11 @@ fn extract_table(
         lines,
         node,
     ));
+    // An earlier ALTER in this document failed (no table yet) or this DEFINE
+    // replaced its rules.
+    analysis
+        .permission_alters
+        .retain(|alter| alter.field.is_some() || alter.table != table.name);
     analysis.tables.push(table);
 }
 
@@ -520,9 +525,10 @@ fn extract_permission_alter(
     analysis: &mut DocumentAnalysis,
 ) {
     let children = k::named_children(node);
+    // Each `PERMISSIONS` clause replaces the whole set, so the last one counts.
     let Some(clause) = children
         .iter()
-        .find(|child| child.kind() == k::PERMISSIONS_FOR_CLAUSE)
+        .rfind(|child| child.kind() == k::PERMISSIONS_FOR_CLAUSE)
     else {
         return;
     };
@@ -551,10 +557,30 @@ fn extract_permission_alter(
     let Some(table) = table else {
         return;
     };
+    let mut permissions = parse_permission_rules(*clause, actions, source, lines, origin, uri);
+    // The engine starts an ALTER's set from NONE for a field too, unlike
+    // `DEFINE FIELD`, so the field actions the ALTER leaves out become NONE.
+    let unlisted: Vec<_> = actions
+        .iter()
+        .copied()
+        .filter(|action| !permissions.iter().any(|rule| rule.actions.contains(action)))
+        .collect();
+    if field.is_some() && !unlisted.is_empty() {
+        permissions.insert(
+            0,
+            PermissionRule {
+                actions: unlisted,
+                mode: PermissionMode::None,
+                raw: text_of(source, *clause).unwrap_or_default(),
+                origin,
+                location: Some(location(uri, source, lines, *clause)),
+            },
+        );
+    }
     analysis.permission_alters.push(PermissionAlter {
         table,
         field,
-        permissions: parse_permission_rules(*clause, actions, source, lines, origin, uri),
+        permissions,
     });
 }
 
@@ -642,6 +668,10 @@ fn extract_field(
         lines,
         node,
     ));
+    // As for a table: a later DEFINE wins over an earlier ALTER.
+    analysis
+        .permission_alters
+        .retain(|alter| alter.table != table || alter.field.as_ref() != Some(&name));
     analysis.fields.push(field);
 }
 
@@ -3570,16 +3600,25 @@ mod tests {
     }
 
     /// `ALTER TABLE` and `ALTER FIELD` record their `PERMISSIONS`, with the
-    /// same action sets as `DEFINE`. An `ALTER` with no `PERMISSIONS` records
-    /// nothing.
+    /// same action sets as `DEFINE`, as the engine stores them:
+    /// - An `ALTER` with no `PERMISSIONS` records nothing.
+    /// - The last of two `PERMISSIONS` clauses replaces the first.
+    /// - The field actions an `ALTER FIELD` leaves out become `NONE`.
+    /// - A later `DEFINE` of the same table or field in the document drops the
+    ///   `ALTER`.
     #[test]
     fn reads_alter_permission_clauses() {
         use QueryAction::{Create, Select, Update};
 
         let analysis = analyze(
-            "ALTER TABLE IF EXISTS t SCHEMAFULL PERMISSIONS FOR create NONE;
+            "ALTER TABLE IF EXISTS t SCHEMAFULL PERMISSIONS FULL PERMISSIONS FOR create NONE;
              ALTER FIELD a.b ON TABLE t PERMISSIONS FULL;
-             ALTER TABLE t COMMENT 'no permissions';",
+             ALTER TABLE t COMMENT 'no permissions';
+             ALTER FIELD IF EXISTS c ON t PERMISSIONS FOR select FULL;
+             ALTER TABLE u PERMISSIONS FULL;
+             ALTER FIELD d ON u PERMISSIONS FULL;
+             DEFINE TABLE OVERWRITE u;
+             DEFINE FIELD OVERWRITE d ON u;",
         );
         let alters: Vec<_> = analysis
             .permission_alters
@@ -3601,10 +3640,19 @@ mod tests {
                     Some("a.b"),
                     vec![(vec![Select, Create, Update], PermissionMode::Full)]
                 ),
+                (
+                    "t",
+                    Some("c"),
+                    vec![
+                        (vec![Create, Update], PermissionMode::None),
+                        (vec![Select], PermissionMode::Full)
+                    ]
+                ),
             ]
         );
+        assert!(analysis.syntax_diagnostics.is_empty());
         // An ALTER is still a document symbol.
-        assert_eq!(analysis.document_symbols.len(), 3);
+        assert_eq!(analysis.document_symbols.len(), 8);
     }
 
     #[test]

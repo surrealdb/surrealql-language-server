@@ -302,8 +302,9 @@ pub struct DocumentAnalysis {
     pub params: Vec<ParamDef>,
     pub accesses: Vec<AccessDef>,
     pub analyzers: Vec<AnalyzerDef>,
-    /// Every `ALTER TABLE/FIELD … PERMISSIONS` in this document, in source
-    /// order. The merged model applies them after every `DEFINE`.
+    /// Every `ALTER TABLE/FIELD … PERMISSIONS` in this document that no later
+    /// `DEFINE` here replaces, in source order. The merged model applies them
+    /// after every `DEFINE`.
     pub permission_alters: Vec<PermissionAlter>,
     pub query_facts: Vec<QueryFact>,
     /// Every `RELATE a->edge->b` this document writes, in source order.

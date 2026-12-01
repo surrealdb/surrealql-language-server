@@ -1685,6 +1685,31 @@ fn code_action_suggests_add_permissions_for_table_without_rules() {
     );
 }
 
+/// A table that an `ALTER … PERMISSIONS` gives rules is offered no "Add
+/// PERMISSIONS clause" action.
+#[test]
+fn code_action_skips_a_table_an_alter_gives_rules() {
+    let offers = |text: &str| {
+        let u = uri("schema.surql");
+        let analysis = analyze_document(u.clone(), text, SymbolOrigin::Local).expect("analysis");
+        let model = MergedSemanticModel::build(
+            &workspace_from(vec![analysis.clone()]),
+            &Default::default(),
+        );
+        model.code_actions(&u, &analysis, &[]).iter().any(|action| {
+            matches!(
+                action,
+                tower_lsp_server::ls_types::CodeActionOrCommand::CodeAction(ca)
+                    if ca.title.starts_with("Add PERMISSIONS clause")
+            )
+        })
+    };
+    assert!(offers("DEFINE TABLE widget;\n"));
+    assert!(!offers(
+        "DEFINE TABLE widget;\nALTER TABLE widget PERMISSIONS FULL;\n"
+    ));
+}
+
 #[test]
 fn full_analysis_pipeline_js_and_surql_mixed() {
     let u = uri("all.surql");

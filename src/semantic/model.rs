@@ -1900,11 +1900,15 @@ impl MergedSemanticModel {
             }
         }
 
-        for table in analysis
-            .tables
-            .iter()
-            .filter(|table| table.permissions.is_empty() && table.explicit)
-        {
+        // The merged rules include every `ALTER … PERMISSIONS`.
+        for table in analysis.tables.iter().filter(|table| {
+            table.permissions.is_empty()
+                && table.explicit
+                && self
+                    .tables
+                    .get(&table.name)
+                    .is_none_or(|merged| merged.permissions.is_empty())
+        }) {
             actions.push(CodeActionOrCommand::CodeAction(CodeAction {
                 title: format!("Add PERMISSIONS clause to table `{}`", table.name),
                 kind: Some(CodeActionKind::REFACTOR_REWRITE),
@@ -2064,17 +2068,21 @@ impl MergedSemanticModel {
     }
 
     /// Replaces the merged table's or field's rules with an `ALTER`'s. An
-    /// `ALTER` of a table or field that nothing defines changes nothing.
+    /// `ALTER` of a table or field that nothing defines changes nothing: the
+    /// engine rejects it, and a table or field only inferred from queries is
+    /// no definition.
     fn apply_permission_alter(&mut self, alter: &PermissionAlter) {
         let permissions = match &alter.field {
             None => self
                 .tables
                 .get_mut(&alter.table)
+                .filter(|table| table.explicit)
                 .map(|table| &mut table.permissions),
             Some(field) => self
                 .fields
                 .get_mut(&alter.table)
                 .and_then(|fields| fields.get_mut(field))
+                .filter(|field| field.explicit)
                 .map(|field| &mut field.permissions),
         };
         if let Some(permissions) = permissions {
