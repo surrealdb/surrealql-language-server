@@ -2566,11 +2566,10 @@ fn known_and_user_defined_calls_are_never_unknown_functions() {
     for source in [
         "RETURN math::abs(-1);",
         "RETURN MATH::ABS(-1);",
-        // Old spellings the engine still accepts.
-        "RETURN type::thing('person', 1);",
-        "RETURN string::is::alpha('a');",
-        // Namespaces the catalogue cannot judge.
+        // Prefixes that name user code, which the engine never looks up in its
+        // builtin table. `ext::` is new in 4.0.
         "RETURN fn::missing(1);",
+        "RETURN ext::lib::f(1);",
         "RETURN mod::lib::f(1);",
         "RETURN silo::org::pkg::f(1);",
         "RETURN ml::model<1.0.0>(1);",
@@ -2580,10 +2579,68 @@ fn known_and_user_defined_calls_are_never_unknown_functions() {
     ] {
         let codes = codes_of(&diagnostics_for_with(source, &ServerSettings::default()));
         assert!(
-            !codes.contains(&"unknown-function".to_string()),
+            !codes.contains(&"unknown-function".to_string())
+                && !codes.contains(&"renamed-function".to_string()),
             "{source} got {codes:?}"
         );
     }
+}
+
+#[test]
+fn an_unknown_namespace_is_an_unknown_function() {
+    // SurrealDB 3.3.5: `Parse error: Invalid function/constant path`. Every
+    // path outside the user-code prefixes is a builtin path to the engine.
+    let codes = codes_of(&diagnostics_for_with(
+        "RETURN foo::bar(1);",
+        &ServerSettings::default(),
+    ));
+    assert_eq!(codes, ["unknown-function"]);
+}
+
+#[test]
+fn an_old_spelling_is_an_error_that_names_its_replacement() {
+    // SurrealDB 3.3.5 and 4.0.1 both reject these at parse time:
+    // "Invalid function/constant path, did you maybe mean `type::record`".
+    // So the error must survive with type checking off.
+    let mut settings = ServerSettings::default();
+    settings.analysis.enable_type_checking = false;
+    for (source, old, current) in [
+        (
+            "RETURN type::thing('person', 1);",
+            "type::thing",
+            "type::record",
+        ),
+        (
+            "RETURN string::is::alpha('a');",
+            "string::is::alpha",
+            "string::is_alpha",
+        ),
+    ] {
+        let diagnostics = diagnostics_for_with(source, &settings);
+        assert_eq!(codes_of(&diagnostics), ["renamed-function"], "{source}");
+        assert_eq!(
+            diagnostics[0].severity,
+            Some(tower_lsp_server::ls_types::DiagnosticSeverity::ERROR)
+        );
+        assert_eq!(
+            diagnostics[0].data,
+            Some(serde_json::json!({ "function": old, "suggestion": current }))
+        );
+    }
+}
+
+#[test]
+fn the_function_and_where_checks_respect_the_syntax_cap() {
+    let source = "RETURN math::nope(1);\nRETURN math::nope(2);\nSELECT * FROM person WHERE;";
+    let analysis = analyze_document_with_limit(uri("cap.surql"), source, SymbolOrigin::Local, 1)
+        .expect("analysis");
+    assert_eq!(analysis.syntax_diagnostics.len(), 1);
+    let analysis = analyze_document_with_limit(uri("cap.surql"), source, SymbolOrigin::Local, 3)
+        .expect("analysis");
+    assert_eq!(
+        codes_of(&analysis.syntax_diagnostics),
+        ["unknown-function", "unknown-function", "parse"]
+    );
 }
 
 #[test]

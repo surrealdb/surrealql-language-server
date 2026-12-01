@@ -901,6 +901,18 @@ pub fn is_builtin_function(name: &str) -> bool {
     GENERATED_INDEX.contains_key(normalized.as_str())
 }
 
+/// True when `name` is, letter for letter, a path in the engine's builtin
+/// table: a function or a constant, ignoring ASCII case.
+///
+/// Unlike [`is_builtin_function`] it resolves no old spelling, because the
+/// engine does not either: `type::thing` is a parse error in 3.3.5 and 4.0.1.
+pub fn is_builtin_path(name: &str) -> bool {
+    GENERATED_INDEX.contains_key(name.to_ascii_lowercase().as_str())
+        || GENERATED_CONSTANTS
+            .iter()
+            .any(|constant| constant.eq_ignore_ascii_case(name))
+}
+
 /// The current spelling of a renamed function, when `name` is an old one.
 pub fn renamed_builtin(name: &str) -> Option<&'static str> {
     let normalized = name.trim().to_ascii_lowercase();
