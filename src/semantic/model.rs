@@ -25,6 +25,14 @@ use crate::semantic::types::{
     QueryFact, SymbolOrigin, TableDef, TargetResolution, WorkspaceIndex,
 };
 
+/// The clause the "Add PERMISSIONS clause" code action appends to a
+/// `DEFINE TABLE`. A table with no PERMISSIONS clause is `PERMISSIONS NONE`,
+/// so the clause denies every action and applying it grants nothing new. One
+/// group per action lets each be edited alone. Every group needs its own
+/// `FOR`: `FOR select NONE, create NONE` does not parse.
+const ADD_TABLE_PERMISSIONS_CLAUSE: &str =
+    " PERMISSIONS FOR select NONE, FOR create NONE, FOR update NONE, FOR delete NONE";
+
 impl MergedSemanticModel {
     pub fn build(workspace: &WorkspaceIndex, live: &LiveMetadataSnapshot) -> Self {
         let mut model = Self::default();
@@ -1893,17 +1901,13 @@ impl MergedSemanticModel {
                                 version: None,
                             },
                             // The statement node stops before its `;`, so the
-                            // clause lands inside the statement. Every group
-                            // needs its own `FOR`: `FOR select FULL, create
-                            // NONE` does not parse.
+                            // clause lands inside the statement.
                             edits: vec![OneOf::Left(TextEdit {
                                 range: Range {
                                     start: table.location.range.end,
                                     end: table.location.range.end,
                                 },
-                                new_text:
-                                    " PERMISSIONS FOR select FULL, FOR create, update, delete NONE"
-                                        .to_string(),
+                                new_text: ADD_TABLE_PERMISSIONS_CLAUSE.to_string(),
                             })],
                         }),
                     ])),

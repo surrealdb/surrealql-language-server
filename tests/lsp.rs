@@ -1663,25 +1663,34 @@ fn code_action_suggests_add_permissions_for_table_without_rules() {
     );
 }
 
-/// Applies the "Add PERMISSIONS clause" action for `table` to `source` and
-/// returns the edited text.
-fn apply_add_permissions_action(source: &str, table: &str) -> String {
-    use tower_lsp_server::ls_types::{
-        CodeActionOrCommand, DocumentChangeOperation, DocumentChanges, OneOf,
-    };
+/// The "Add PERMISSIONS clause" action the model offers for `table` in
+/// `source`, if any.
+fn add_permissions_action(
+    source: &str,
+    table: &str,
+) -> Option<tower_lsp_server::ls_types::CodeAction> {
+    use tower_lsp_server::ls_types::CodeActionOrCommand;
 
     let u = uri("schema.surql");
     let analysis = analyze_document(u.clone(), source, SymbolOrigin::Local).expect("analysis");
-    let model = MergedSemanticModel::default();
     let title = format!("Add PERMISSIONS clause to table `{table}`");
-    let action = model
+    MergedSemanticModel::default()
         .code_actions(&u, &analysis, &[])
         .into_iter()
         .find_map(|action| match action {
             CodeActionOrCommand::CodeAction(action) if action.title == title => Some(action),
             _ => None,
         })
-        .unwrap_or_else(|| panic!("no `{title}` action for {source:?}"));
+}
+
+/// Applies the "Add PERMISSIONS clause" action for `table` to `source` and
+/// returns the edited text.
+fn apply_add_permissions_action(source: &str, table: &str) -> String {
+    use surrealql_language_server::semantic::text::position_to_offset;
+    use tower_lsp_server::ls_types::{DocumentChangeOperation, DocumentChanges, OneOf};
+
+    let action = add_permissions_action(source, table)
+        .unwrap_or_else(|| panic!("no PERMISSIONS action for `{table}` in {source:?}"));
     let Some(DocumentChanges::Operations(operations)) =
         action.edit.and_then(|edit| edit.document_changes)
     else {
@@ -1693,15 +1702,18 @@ fn apply_add_permissions_action(source: &str, table: &str) -> String {
     let [OneOf::Left(edit)] = document_edit.edits.as_slice() else {
         panic!("the action must carry exactly one text edit");
     };
-    let start =
-        surrealql_language_server::semantic::text::position_to_offset(source, edit.range.start);
-    let end = surrealql_language_server::semantic::text::position_to_offset(source, edit.range.end);
+    // The edit's positions are UTF-16; `position_to_offset` maps them to bytes.
+    let start = position_to_offset(source, edit.range.start);
+    let end = position_to_offset(source, edit.range.end);
     format!("{}{}{}", &source[..start], edit.new_text, &source[end..])
 }
 
 #[test]
 fn add_permissions_code_action_produces_valid_surrealql() {
-    const CLAUSE: &str = " PERMISSIONS FOR select FULL, FOR create, update, delete NONE";
+    // A table with no PERMISSIONS clause is `PERMISSIONS NONE`, so the
+    // inserted clause must deny every action: applying it grants nothing.
+    const CLAUSE: &str =
+        " PERMISSIONS FOR select NONE, FOR create NONE, FOR update NONE, FOR delete NONE";
     let cases = [
         (
             "DEFINE TABLE widget SCHEMAFULL;",
@@ -1734,6 +1746,30 @@ fn add_permissions_code_action_produces_valid_surrealql() {
                 "DEFINE TABLE widget;\nDEFINE TABLE total AS SELECT count() FROM widget GROUP ALL{CLAUSE};"
             ),
         ),
+        // Multi-byte text before the insertion point: `é` and `✓` are one
+        // UTF-16 unit but several bytes, `𝄞` is a surrogate pair.
+        (
+            "DEFINE TABLE widget COMMENT 'café ✓ 𝄞';",
+            "widget",
+            format!("DEFINE TABLE widget COMMENT 'café ✓ 𝄞'{CLAUSE};"),
+        ),
+        // A comment between the statement and its `;` stays after the clause.
+        (
+            "DEFINE TABLE widget SCHEMAFULL -- shared\n;",
+            "widget",
+            format!("DEFINE TABLE widget SCHEMAFULL{CLAUSE} -- shared\n;"),
+        ),
+        (
+            "DEFINE TABLE widget SCHEMAFULL /* shared */;",
+            "widget",
+            format!("DEFINE TABLE widget SCHEMAFULL{CLAUSE} /* shared */;"),
+        ),
+        // A definition inside a block ends at the `}`, not at a `;`.
+        (
+            "IF true { DEFINE TABLE widget };",
+            "widget",
+            format!("IF true {{ DEFINE TABLE widget{CLAUSE} }};"),
+        ),
     ];
     for (source, table, expected) in cases {
         let before =
@@ -1756,6 +1792,28 @@ fn add_permissions_code_action_produces_valid_surrealql() {
             after.syntax_diagnostics.is_empty(),
             "the edited document must parse: {edited:?}: {:?}",
             after.syntax_diagnostics
+        );
+        assert!(
+            add_permissions_action(&edited, table).is_none(),
+            "the action must not be offered again once the clause is there: {edited:?}"
+        );
+    }
+}
+
+#[test]
+fn add_permissions_code_action_skips_tables_that_have_a_clause() {
+    // SurrealDB accepts one PERMISSIONS clause per `DEFINE TABLE`, so a
+    // second one would not parse.
+    for source in [
+        "DEFINE TABLE widget PERMISSIONS NONE;",
+        "DEFINE TABLE widget PERMISSIONS FULL;",
+        "DEFINE TABLE widget PERMISSIONS FOR select FULL;",
+        "DEFINE TABLE widget PERMISSIONS FOR select WHERE $auth.id = owner;",
+        "DEFINE TABLE widget PERMISSIONS FOR select, update FULL, FOR create, delete NONE;",
+    ] {
+        assert!(
+            add_permissions_action(source, "widget").is_none(),
+            "no PERMISSIONS action for a table that has a clause: {source:?}"
         );
     }
 }
