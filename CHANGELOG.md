@@ -13,6 +13,16 @@
   is `PERMISSIONS NONE`. It now inserts `PERMISSIONS FOR select NONE, FOR
   create NONE, FOR update NONE, FOR delete NONE`: the same access the table
   had, with one group per action to edit.
+- **The "Add PERMISSIONS clause to table" action was listed for every table
+  in the file, wherever the cursor was.** A schema file with 50 tables
+  without a PERMISSIONS clause showed 50 entries in the quick-fix menu on
+  any line. It is now offered only for a `DEFINE TABLE` on a line the
+  request covers.
+
+### Compatibility
+
+- Rust API, breaking: `MergedSemanticModel::code_actions` takes the request
+  `range` after `analysis`.
 
 ## 0.6.4 — 2026-11-17
 

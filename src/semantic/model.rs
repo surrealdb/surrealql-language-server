@@ -1788,6 +1788,7 @@ impl MergedSemanticModel {
         &self,
         uri: &Uri,
         analysis: &DocumentAnalysis,
+        range: Range,
         diagnostics: &[Diagnostic],
     ) -> Vec<CodeActionOrCommand> {
         let mut actions = Vec::new();
@@ -1889,6 +1890,11 @@ impl MergedSemanticModel {
             .tables
             .iter()
             .filter(|table| table.permissions.is_empty() && table.explicit)
+            // Whole lines, so a cursor after the statement's `;` still counts.
+            .filter(|table| {
+                table.location.range.start.line <= range.end.line
+                    && range.start.line <= table.location.range.end.line
+            })
         {
             actions.push(CodeActionOrCommand::CodeAction(CodeAction {
                 title: format!("Add PERMISSIONS clause to table `{}`", table.name),
@@ -4272,7 +4278,12 @@ mod tests {
             ..Default::default()
         };
 
-        let actions = model.code_actions(&analysis.uri.clone(), &analysis, &[diagnostic]);
+        let actions = model.code_actions(
+            &analysis.uri.clone(),
+            &analysis,
+            Range::default(),
+            &[diagnostic],
+        );
         let quick_fix = actions
             .iter()
             .find_map(|action| match action {
@@ -4298,7 +4309,12 @@ mod tests {
             ..Default::default()
         };
 
-        let actions = model.code_actions(&analysis.uri.clone(), &analysis, &[diagnostic]);
+        let actions = model.code_actions(
+            &analysis.uri.clone(),
+            &analysis,
+            Range::default(),
+            &[diagnostic],
+        );
         assert!(
             actions.iter().any(|action| matches!(
                 action,
@@ -4322,7 +4338,12 @@ mod tests {
             ..Default::default()
         };
 
-        let actions = model.code_actions(&analysis.uri.clone(), &analysis, &[diagnostic]);
+        let actions = model.code_actions(
+            &analysis.uri.clone(),
+            &analysis,
+            Range::default(),
+            &[diagnostic],
+        );
         assert!(actions.iter().any(|action| matches!(
             action,
             ls_types::CodeActionOrCommand::CodeAction(action)
@@ -4343,7 +4364,12 @@ mod tests {
 
         // `zzz` has no near-miss, so only the parsed suggestion can
         // produce this action.
-        let actions = model.code_actions(&analysis.uri.clone(), &analysis, &[diagnostic]);
+        let actions = model.code_actions(
+            &analysis.uri.clone(),
+            &analysis,
+            Range::default(),
+            &[diagnostic],
+        );
         assert!(actions.iter().any(|action| matches!(
             action,
             ls_types::CodeActionOrCommand::CodeAction(action)
@@ -4364,7 +4390,12 @@ mod tests {
 
         // `zzz` is nowhere near `person` by string distance, so only
         // the precomputed suggestion can produce this action.
-        let actions = model.code_actions(&analysis.uri.clone(), &analysis, &[diagnostic]);
+        let actions = model.code_actions(
+            &analysis.uri.clone(),
+            &analysis,
+            Range::default(),
+            &[diagnostic],
+        );
         assert!(actions.iter().any(|action| matches!(
             action,
             ls_types::CodeActionOrCommand::CodeAction(action)
