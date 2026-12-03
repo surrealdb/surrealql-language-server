@@ -1650,7 +1650,7 @@ fn code_action_suggests_add_permissions_for_table_without_rules() {
         document_symbols: Vec::new(),
     };
     let model = MergedSemanticModel::default();
-    let actions = model.code_actions(&u, &analysis, &[]);
+    let actions = model.code_actions(&u, &analysis, Range::default(), &[]);
     assert!(
         actions.iter().any(|a| {
             if let tower_lsp_server::ls_types::CodeActionOrCommand::CodeAction(ca) = a {
@@ -1663,11 +1663,17 @@ fn code_action_suggests_add_permissions_for_table_without_rules() {
     );
 }
 
+/// Every line of a document, as a code action request range.
+fn whole_document() -> Range {
+    Range::new(Position::new(0, 0), Position::new(u32::MAX, 0))
+}
+
 /// The "Add PERMISSIONS clause" action the model offers for `table` in
-/// `source`, if any.
+/// `source` when the client asks about `range`, if any.
 fn add_permissions_action(
     source: &str,
     table: &str,
+    range: Range,
 ) -> Option<tower_lsp_server::ls_types::CodeAction> {
     use tower_lsp_server::ls_types::CodeActionOrCommand;
 
@@ -1675,7 +1681,7 @@ fn add_permissions_action(
     let analysis = analyze_document(u.clone(), source, SymbolOrigin::Local).expect("analysis");
     let title = format!("Add PERMISSIONS clause to table `{table}`");
     MergedSemanticModel::default()
-        .code_actions(&u, &analysis, &[])
+        .code_actions(&u, &analysis, range, &[])
         .into_iter()
         .find_map(|action| match action {
             CodeActionOrCommand::CodeAction(action) if action.title == title => Some(action),
@@ -1689,7 +1695,7 @@ fn apply_add_permissions_action(source: &str, table: &str) -> String {
     use surrealql_language_server::semantic::text::position_to_offset;
     use tower_lsp_server::ls_types::{DocumentChangeOperation, DocumentChanges, OneOf};
 
-    let action = add_permissions_action(source, table)
+    let action = add_permissions_action(source, table, whole_document())
         .unwrap_or_else(|| panic!("no PERMISSIONS action for `{table}` in {source:?}"));
     let Some(DocumentChanges::Operations(operations)) =
         action.edit.and_then(|edit| edit.document_changes)
@@ -1794,10 +1800,32 @@ fn add_permissions_code_action_produces_valid_surrealql() {
             after.syntax_diagnostics
         );
         assert!(
-            add_permissions_action(&edited, table).is_none(),
+            add_permissions_action(&edited, table, whole_document()).is_none(),
             "the action must not be offered again once the clause is there: {edited:?}"
         );
     }
+}
+
+#[test]
+fn add_permissions_code_action_is_offered_only_for_the_table_under_the_cursor() {
+    let source = "DEFINE TABLE widget;\nDEFINE TABLE gadget;\nSELECT * FROM widget;\n";
+    let line = |line: u32, character: u32| {
+        Range::new(
+            Position::new(line, character),
+            Position::new(line, character),
+        )
+    };
+
+    // A cursor after the `;` is still on the statement's line.
+    assert!(add_permissions_action(source, "widget", line(0, 20)).is_some());
+    assert!(add_permissions_action(source, "gadget", line(0, 20)).is_none());
+    assert!(add_permissions_action(source, "gadget", line(1, 0)).is_some());
+    assert!(add_permissions_action(source, "widget", line(2, 5)).is_none());
+    assert!(add_permissions_action(source, "gadget", line(2, 5)).is_none());
+    // A selection across both definitions offers both.
+    let both = Range::new(Position::new(0, 0), Position::new(1, 0));
+    assert!(add_permissions_action(source, "widget", both).is_some());
+    assert!(add_permissions_action(source, "gadget", both).is_some());
 }
 
 #[test]
@@ -1812,7 +1840,7 @@ fn add_permissions_code_action_skips_tables_that_have_a_clause() {
         "DEFINE TABLE widget PERMISSIONS FOR select, update FULL, FOR create, delete NONE;",
     ] {
         assert!(
-            add_permissions_action(source, "widget").is_none(),
+            add_permissions_action(source, "widget", whole_document()).is_none(),
             "no PERMISSIONS action for a table that has a clause: {source:?}"
         );
     }
