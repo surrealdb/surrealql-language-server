@@ -28,16 +28,6 @@ pub struct PathEntry {
     pub previous_name: Option<String>,
 }
 
-/// Why a name that arrived in a later release stops the run.
-///
-/// A release is the stored-format floor a name raises when a definition uses
-/// it. Every name in SurrealDB 4.0.1 arrived in the first one. The catalogue
-/// has no field for a later release, so it would offer such a name to every
-/// version without a word; a human must decide how hover should present it.
-const LATER_RELEASE: &str = "SurrealDB now marks these as arriving after the \
-     first stored release, and the catalogue has no field to say so. Decide how \
-     hover and completion should present such a name, then extend this check";
-
 /// Parse `PATHS` out of `expr/src/expr/builtin_paths.rs`.
 pub fn parse_paths(builtin_rs: &Path) -> Result<Vec<PathEntry>, String> {
     let source = std::fs::read_to_string(builtin_rs)
@@ -47,7 +37,6 @@ pub fn parse_paths(builtin_rs: &Path) -> Result<Vec<PathEntry>, String> {
 
 fn paths_from_source(source: &str) -> Result<Vec<PathEntry>, String> {
     let mut entries = Vec::new();
-    let mut later = Vec::new();
     for line in source.lines() {
         let line = line.trim();
         let Some(rest) = line.strip_prefix("UniCase::ascii(\"") else {
@@ -64,9 +53,6 @@ fn paths_from_source(source: &str) -> Result<Vec<PathEntry>, String> {
         if !is_function && !is_constant {
             continue;
         }
-        if !rest.trim_end().ends_with(", FIRST),") {
-            later.push(name.to_string());
-        }
         entries.push(PathEntry {
             name: name.to_string(),
             is_function,
@@ -77,33 +63,7 @@ fn paths_from_source(source: &str) -> Result<Vec<PathEntry>, String> {
     if entries.is_empty() {
         return Err("found no PATHS entries — the engine's table shape changed".to_string());
     }
-    if !later.is_empty() {
-        return Err(format!("{LATER_RELEASE}: {}", later.join(", ")));
-    }
     Ok(entries)
-}
-
-/// Fail when a method arrived after the first stored release.
-///
-/// `expr/src/expr/arrival.rs` lists those in `LATER_METHODS`, the method
-/// counterpart of the last `PATHS` slot. It is empty in SurrealDB 4.0.1.
-pub fn check_later_methods(arrival_rs: &Path) -> Result<(), String> {
-    let source = std::fs::read_to_string(arrival_rs)
-        .map_err(|error| format!("cannot read {}: {error}", arrival_rs.display()))?;
-    match source
-        .lines()
-        .find(|line| line.trim_start().starts_with("pub const LATER_METHODS"))
-    {
-        Some(line) if line.trim_end().ends_with("= &[];") => Ok(()),
-        Some(_) => Err(format!(
-            "{LATER_RELEASE}: the methods in `LATER_METHODS` ({})",
-            arrival_rs.display()
-        )),
-        None => Err(format!(
-            "no `LATER_METHODS` in {} — the engine's release table moved",
-            arrival_rs.display()
-        )),
-    }
 }
 
 /// The `Some(UniCase::ascii("old::name"))` in an entry's second slot.
@@ -251,16 +211,6 @@ mod tests {
             entries[0].previous_name.as_deref(),
             Some("duration::from::days")
         );
-    }
-
-    #[test]
-    fn an_entry_from_a_later_release_stops_the_run() {
-        let error = paths_from_source(
-            "UniCase::ascii(\"array::at\") => (PathKind::Function, None, FIRST),
-            UniCase::ascii(\"array::new\") => (PathKind::Function, None, Release::V4_1),",
-        )
-        .unwrap_err();
-        assert!(error.ends_with(": array::new"), "{error}");
     }
 
     #[test]

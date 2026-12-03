@@ -22,32 +22,63 @@ use surrealql_language_server::semantic::type_expr::TypeExpr;
 /// (`../surrealdb` beside this repository). No checkout is the normal case in
 /// continuous integration — the tests that need one skip rather than fail.
 fn surrealdb_dir() -> Result<PathBuf, String> {
-    let candidates: Vec<PathBuf> = [
-        std::env::var_os("SURREALDB_DIR").map(PathBuf::from),
-        Some(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../surrealdb")),
-    ]
-    .into_iter()
-    .flatten()
-    .collect();
-    if let Some(found) = candidates.iter().find(|path| {
-        path.join("surrealdb/expr/src/expr/builtin_paths.rs")
-            .is_file()
-    }) {
-        return Ok(found.clone());
-    }
-    // A 3.x checkout has `fnc/mod.rs` but not the 4.x names table, and the
-    // generator would only report the catalogue as stale against it.
-    match candidates
-        .iter()
+    pick_checkout(
+        [
+            std::env::var_os("SURREALDB_DIR").map(PathBuf::from),
+            Some(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../surrealdb")),
+        ]
+        .into_iter()
+        .flatten(),
+    )
+}
+
+/// The first candidate that is a SurrealDB checkout, if it is a 4.x one.
+///
+/// A 3.x checkout is an error, not a reason to try the next candidate: the
+/// generator would only call the catalogue stale against it, and passing over
+/// an explicit `SURREALDB_DIR` would check against a revision nobody chose.
+fn pick_checkout(candidates: impl IntoIterator<Item = PathBuf>) -> Result<PathBuf, String> {
+    let found = candidates
+        .into_iter()
         .find(|path| path.join("surrealdb/core/src/fnc/mod.rs").is_file())
+        .ok_or("no SurrealDB checkout. Set SURREALDB_DIR to run this check.")?;
+    if found
+        .join("surrealdb/expr/src/expr/builtin_paths.rs")
+        .is_file()
     {
-        Some(old) => Err(format!(
-            "{} is a SurrealDB 3.x checkout, and the catalogue comes from 4.x. \
-             Set SURREALDB_DIR to a v4.0.1 checkout to run this check.",
-            old.display()
-        )),
-        None => Err("no SurrealDB checkout. Set SURREALDB_DIR to run this check.".to_string()),
+        return Ok(found);
     }
+    Err(format!(
+        "{} is a SurrealDB 3.x checkout, and the catalogue comes from 4.x. \
+         Set SURREALDB_DIR to a v4.0.1 checkout to run this check.",
+        found.display()
+    ))
+}
+
+#[test]
+fn a_3x_checkout_named_first_is_reported_not_passed_over() {
+    let root = std::env::temp_dir().join(format!("surrealdb-pick-{}", std::process::id()));
+    let checkout = |name: &str, files: &[&str]| {
+        let dir = root.join(name);
+        for file in files {
+            let path = dir.join("surrealdb").join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "").unwrap();
+        }
+        dir
+    };
+    let old = checkout("old", &["core/src/fnc/mod.rs"]);
+    let new = checkout(
+        "new",
+        &["core/src/fnc/mod.rs", "expr/src/expr/builtin_paths.rs"],
+    );
+    let missing = root.join("missing");
+
+    let error = pick_checkout([old, new.clone()]).unwrap_err();
+    assert!(error.contains("old is a SurrealDB 3.x checkout"), "{error}");
+    assert_eq!(pick_checkout([missing.clone(), new.clone()]), Ok(new));
+    assert!(pick_checkout([missing]).is_err());
+    std::fs::remove_dir_all(&root).unwrap();
 }
 
 #[test]

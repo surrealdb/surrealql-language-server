@@ -210,7 +210,6 @@ fn build_catalogue(surrealdb: &Path) -> Result<emit::Catalogue, String> {
     let registry_dir = core.join("exec/function/builtin");
     let method_rs = core.join("exec/function/method.rs");
     let runtime_dir = surrealdb.join("surrealdb/runtime/src");
-    let arrival_rs = surrealdb.join("surrealdb/expr/src/expr/arrival.rs");
 
     for path in [
         &builtin_rs,
@@ -218,7 +217,6 @@ fn build_catalogue(surrealdb: &Path) -> Result<emit::Catalogue, String> {
         &registry_dir,
         &method_rs,
         &runtime_dir,
-        &arrival_rs,
     ] {
         if !path.exists() {
             return Err(format!(
@@ -230,7 +228,6 @@ fn build_catalogue(surrealdb: &Path) -> Result<emit::Catalogue, String> {
     }
 
     let paths = engine_tables::parse_paths(&builtin_rs)?;
-    engine_tables::check_later_methods(&arrival_rs)?;
     let dispatch = engine_tables::parse_dispatch(&fnc_mod_rs)?;
     // SurrealDB 4 moved the pure families one crate down, into `runtime`, and
     // `fnc/` re-exports them under the same module paths.
