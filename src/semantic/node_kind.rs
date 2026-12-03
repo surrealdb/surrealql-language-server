@@ -37,6 +37,9 @@ pub const BRACE_CLOSE: &str = "BraceClose";
 /// The grammar emits a single `DefineStatement` for every DEFINE form;
 /// discriminate with [`crate::semantic::analyzer::define_form`].
 pub const DEFINE_STATEMENT: &str = "DefineStatement";
+/// Every ALTER form, like [`DEFINE_STATEMENT`]; `define_form` reads its form
+/// too.
+pub const ALTER_STATEMENT: &str = "AlterStatement";
 
 pub const SELECT_STATEMENT: &str = "SelectStatement";
 pub const CREATE_STATEMENT: &str = "CreateStatement";

@@ -2462,6 +2462,38 @@ async fn the_permission_posture_reads_the_parsed_clause() {
     }
 }
 
+/// An `ALTER … PERMISSIONS` in another document replaces the rules that the
+/// table and field hovers report. Unlike `DEFINE FIELD`, an `ALTER FIELD`
+/// makes the actions it leaves out `NONE`, so the field turns `gated`.
+#[tokio::test]
+async fn an_alter_in_another_document_changes_the_posture() {
+    let (core, _, _) = core_with(Default::default(), Default::default());
+    open(
+        &core,
+        "schema.surql",
+        "DEFINE TABLE t PERMISSIONS FULL;\nDEFINE FIELD name ON t PERMISSIONS FULL;\n",
+    )
+    .await;
+    open(&core, "a.surql", "SELECT name FROM t;\n").await;
+    // `name` spans 7..11 and `t` 17..18.
+    for character in [8, 17] {
+        let hover = hover_text(&core, "a.surql", 0, character).await;
+        assert!(hover.contains("Permissions: public"), "got {hover}");
+    }
+
+    open(
+        &core,
+        "alter.surql",
+        "ALTER TABLE t PERMISSIONS FOR select FULL;\n\
+         ALTER FIELD name ON t PERMISSIONS FOR select FULL;\n",
+    )
+    .await;
+    for character in [8, 17] {
+        let hover = hover_text(&core, "a.surql", 0, character).await;
+        assert!(hover.contains("Permissions: gated"), "got {hover}");
+    }
+}
+
 /// A name that is no column of the statement's table still resolves the way it
 /// always did, rather than being claimed as a column.
 #[tokio::test]
