@@ -2102,7 +2102,7 @@ fn unknown_function_diagnostic(
     if USER_CODE_PREFIXES
         .iter()
         .any(|prefix| head.eq_ignore_ascii_case(prefix))
-        || crate::grammar::is_builtin_path(name)
+        || crate::grammar::is_builtin_function(name)
         || has_error_ancestor(call)
     {
         return None;

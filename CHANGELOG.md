@@ -21,6 +21,9 @@
   syntax pass, so type checking no longer turns it off, and `data` now holds
   `{"function", "suggestion"}`. The quick fix is unchanged.
   ([#66](https://github.com/surrealdb/surrealql-language-server/issues/66))
+- `grammar::is_builtin_function` no longer resolves old spellings, so
+  `is_builtin_function("type::thing")` is now `false`, as its documentation
+  already said. It now also accepts constants such as `math::PI`.
 
 ### Fixed
 

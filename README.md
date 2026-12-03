@@ -225,9 +225,10 @@ anyway.
 
 #### `analysis.maxSyntaxDiagnostics`
 
-Upper bound on **syntax** diagnostics (`parse`, `unknown-type`) per document, so
-a pathological buffer cannot flood the problems panel. Default `2000`, raised
-from `100`. Set it to `0` to report every one.
+Upper bound on **syntax** diagnostics (`parse`, `unknown-type`,
+`unknown-function`, `renamed-function`) per document, so a pathological buffer
+cannot flood the problems panel. Default `2000`, raised from `100`. Set it to
+`0` to report every one.
 
 ```jsonc
 { "surrealql": { "analysis": { "maxSyntaxDiagnostics": 0 } } }
