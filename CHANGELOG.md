@@ -13,8 +13,9 @@
   default `analysis.schemalessDiagnostics` hides `permission-unknown` there.
   Now the table's rules decide a write, as in the engine:
   - `FULL` allows it. When two groups name one action, the last one wins.
-    When a `DEFINE` has two `PERMISSIONS` clauses, the last clause replaces
-    the first, for a table, a field and a function.
+    When a `DEFINE FIELD` or `DEFINE FUNCTION` has two `PERMISSIONS` clauses,
+    the last one replaces the first, and so does a `DEFINE TABLE` on
+    SurrealDB 3.x. SurrealDB 4.0 refuses a `DEFINE TABLE` with two.
   - `NONE` and a `$auth.roles` rule give `permission-denied` or nothing for
     an auth context you set in `authContexts`. Without one, they give
     `permission-unknown`: the built-in `viewer` context does not say whether

@@ -418,8 +418,8 @@ fn extract_table(
         name: name.clone(),
         schema_mode,
         comment: extract_comment(node, source, lines),
-        // Each `PERMISSIONS` clause replaces the whole set, so the last one
-        // counts. The same holds for a field and a function.
+        // The last `PERMISSIONS` clause replaces the others, as for a field and a
+        // function. SurrealDB 4.0 refuses two on a table; 3.x keeps the last.
         permissions: children
             .iter()
             .rfind(|child| child.kind() == k::PERMISSIONS_FOR_CLAUSE)
