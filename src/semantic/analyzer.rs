@@ -410,11 +410,15 @@ fn extract_table(
         name: name.clone(),
         schema_mode,
         comment: extract_comment(node, source, lines),
+        // The last `PERMISSIONS` clause replaces the others, as for a field and a
+        // function. SurrealDB 4.0 refuses two on a table; 3.x keeps the last.
         permissions: children
             .iter()
-            .filter(|child| child.kind() == k::PERMISSIONS_FOR_CLAUSE)
-            .map(|child| parse_permission_rule(*child, source, lines, origin, uri))
-            .collect(),
+            .rfind(|child| child.kind() == k::PERMISSIONS_FOR_CLAUSE)
+            .map(|child| {
+                parse_permission_rules(*child, QueryAction::TABLE, source, lines, origin, uri)
+            })
+            .unwrap_or_default(),
         origin,
         explicit: true,
         inference: None,
@@ -542,9 +546,11 @@ fn extract_field(
         comment: extract_comment(node, source, lines),
         permissions: children
             .iter()
-            .filter(|child| child.kind() == k::PERMISSIONS_FOR_CLAUSE)
-            .map(|child| parse_permission_rule(*child, source, lines, origin, uri))
-            .collect(),
+            .rfind(|child| child.kind() == k::PERMISSIONS_FOR_CLAUSE)
+            .map(|child| {
+                parse_permission_rules(*child, QueryAction::FIELD, source, lines, origin, uri)
+            })
+            .unwrap_or_default(),
         origin,
         explicit: true,
         inference: None,
@@ -680,9 +686,11 @@ fn extract_function(
 
     let permissions = children
         .iter()
-        .filter(|child| child.kind() == k::PERMISSIONS_BASIC_CLAUSE)
-        .map(|child| parse_permission_rule(*child, source, lines, origin, uri))
-        .collect::<Vec<_>>();
+        .rfind(|child| child.kind() == k::PERMISSIONS_BASIC_CLAUSE)
+        .map(|child| {
+            parse_permission_rules(*child, QueryAction::FUNCTION, source, lines, origin, uri)
+        })
+        .unwrap_or_default();
 
     let body_node = children
         .iter()
@@ -1326,41 +1334,76 @@ fn type_expr_of(node: Node<'_>, source: &str) -> Option<TypeExpr> {
     Some(TypeExpr::from_node(node, source))
 }
 
-fn parse_permission_rule(
+/// One rule per `FOR …` group of a `PERMISSIONS` clause, or one rule for a
+/// bare `PERMISSIONS FULL | NONE | WHERE …`. A bare clause covers all of
+/// `actions`; a group covers the ones it names out of `actions`, so a field's
+/// `FOR delete` (a parse error in a `DEFINE FIELD`, reported by the syntax
+/// pass) gives no rule.
+fn parse_permission_rules(
+    clause: Node<'_>,
+    actions: &[QueryAction],
+    source: &str,
+    lines: &LineIndex,
+    origin: SymbolOrigin,
+    uri: &Uri,
+) -> Vec<PermissionRule> {
+    let groups: Vec<_> = k::named_children(clause)
+        .into_iter()
+        .filter(|child| child.kind() == k::PERMISSION_GROUP)
+        .collect();
+    if groups.is_empty() {
+        return vec![permission_rule(
+            clause,
+            actions.to_vec(),
+            source,
+            lines,
+            origin,
+            uri,
+        )];
+    }
+    groups
+        .into_iter()
+        .filter_map(|group| {
+            let children = k::named_children(group);
+            let named: Vec<_> = actions
+                .iter()
+                .copied()
+                .filter(|action| {
+                    children
+                        .iter()
+                        .any(|child| k::is_kw(*child, source, action_label(*action)))
+                })
+                .collect();
+            (!named.is_empty()).then(|| permission_rule(group, named, source, lines, origin, uri))
+        })
+        .collect()
+}
+
+fn permission_rule(
     node: Node<'_>,
+    actions: Vec<QueryAction>,
     source: &str,
     lines: &LineIndex,
     origin: SymbolOrigin,
     uri: &Uri,
 ) -> PermissionRule {
-    // `permissions_for_clause(keyword_permissions, keyword_for,
-    //   keyword_<action>+, where_clause | keyword_full | keyword_none)`
-    // `permissions_basic_clause(keyword_permissions, keyword_full |
-    //   keyword_none | where_clause)`
+    // `PermissionGroup(Keyword FOR, Keyword <action>+,
+    //   Literal | None | WhereClause)`
+    // `PermissionsForClause(Keyword PERMISSIONS, Literal | None)` (bare)
+    // `PermissionsBasicClause(Keyword PERMISSIONS,
+    //   Literal | None | WhereClause)`
     //
-    // Actions come from the dedicated `keyword_select/create/update/delete`
-    // nodes; the mode is FULL/NONE keywords or a `where_clause` expression.
-    let scope = k::named_children(node);
+    // `FULL` is a `Literal` node and `NONE` a `None` node, not keywords. A
+    // MISSING node is tree-sitter's guess at an unfinished clause:
+    // `PERMISSIONS FOR create;` holds a MISSING `None`, which is no `NONE`.
+    let scope: Vec<_> = k::named_children(node)
+        .into_iter()
+        .filter(|child| !child.is_missing())
+        .collect();
 
-    let mut actions = Vec::new();
-    for child in &scope {
-        if k::is_kw(*child, source, "select") {
-            actions.push(QueryAction::Select);
-        } else if k::is_kw(*child, source, "create") {
-            actions.push(QueryAction::Create);
-        } else if k::is_kw(*child, source, "update") {
-            actions.push(QueryAction::Update);
-        } else if k::is_kw(*child, source, "delete") {
-            actions.push(QueryAction::Delete);
-        }
-    }
-    if actions.is_empty() {
-        actions.push(QueryAction::Execute);
-    }
-
-    let mode = if scope.iter().any(|child| k::is_kw(*child, source, "full")) {
+    let mode = if scope.iter().any(|child| child.kind() == k::LITERAL) {
         PermissionMode::Full
-    } else if scope.iter().any(|child| k::is_kw(*child, source, "none")) {
+    } else if scope.iter().any(|child| child.kind() == k::NONE) {
         PermissionMode::None
     } else {
         let expression = scope
@@ -1957,6 +2000,15 @@ fn collect_node_diagnostics(
         return;
     }
 
+    // `DEFINE FIELD … PERMISSIONS FOR delete …`: the grammar takes it, and the
+    // engine refuses to parse it.
+    if node.kind() == k::PERMISSION_GROUP
+        && let Some(diagnostic) = field_delete_permission_diagnostic(source, lines, node)
+    {
+        push_parse_diagnostic(diagnostic, parse_rows, diagnostics);
+        return;
+    }
+
     // `node.walk()` allocates and frees a tree-sitter cursor, so it is not worth
     // paying for a node that has nothing to iterate. This walk covers every node
     // in the tree, anonymous ones included, and over half of them are leaves.
@@ -1976,6 +2028,34 @@ fn collect_node_diagnostics(
             diagnostics,
         );
     }
+}
+
+/// A `FOR delete` group in a field's `PERMISSIONS` (`DEFINE` or `ALTER
+/// FIELD`). The engine's message is "Can't define permission DELETE for
+/// fields".
+fn field_delete_permission_diagnostic(
+    source: &str,
+    lines: &LineIndex,
+    group: Node<'_>,
+) -> Option<Diagnostic> {
+    // `ALTER FIELD` takes `FOR delete`: the engine checks only `DEFINE FIELD`.
+    let statement = group.parent()?.parent()?;
+    if statement.kind() != k::DEFINE_STATEMENT
+        || define_form(statement, source).as_deref() != Some("field")
+    {
+        return None;
+    }
+    let delete = k::named_children(group)
+        .into_iter()
+        .find(|child| k::is_kw(*child, source, "delete"))?;
+    Some(Diagnostic {
+        range: lines.range(source, delete.start_byte(), delete.end_byte()),
+        severity: Some(DiagnosticSeverity::ERROR),
+        code: codes::as_code(codes::PARSE),
+        source: Some("surreal-language-server".to_string()),
+        message: "Can't define permission DELETE for fields.".to_string(),
+        ..Diagnostic::default()
+    })
 }
 
 /// `LET $x: xxx = 2` — a type position naming a type SurrealQL does not have.
@@ -2923,7 +3003,9 @@ mod tests {
     use ls_types::Uri;
 
     use crate::semantic::type_expr::TypeExpr;
-    use crate::semantic::types::{DocumentAnalysis, QueryAction, SymbolOrigin};
+    use crate::semantic::types::{
+        DocumentAnalysis, PermissionMode, PermissionRule, QueryAction, SymbolOrigin,
+    };
 
     use super::analyze_document;
 
@@ -3294,7 +3376,21 @@ mod tests {
         let analysis = analyze_document(uri, text, SymbolOrigin::Local).expect("analysis");
 
         assert_eq!(analysis.tables.len(), 1);
-        assert!(!analysis.tables[0].permissions.is_empty());
+        let rules: Vec<_> = analysis.tables[0]
+            .permissions
+            .iter()
+            .map(|rule| (rule.actions.clone(), rule.mode.clone()))
+            .collect();
+        assert_eq!(
+            rules,
+            vec![
+                (vec![QueryAction::Select], PermissionMode::Full),
+                (
+                    vec![QueryAction::Create],
+                    PermissionMode::Expression("WHERE $auth.roles CONTAINS 'admin'".to_string())
+                ),
+            ]
+        );
         assert_eq!(analysis.events.len(), 1);
         assert_eq!(analysis.events[0].table, "person");
         assert_eq!(analysis.indexes.len(), 1);
@@ -3302,6 +3398,145 @@ mod tests {
         assert_eq!(analysis.indexes[0].fields, vec!["email".to_string()]);
         assert!(analysis.indexes[0].unique);
         assert!(analysis.indexes[0].options.is_empty());
+    }
+
+    fn rule_shapes(permissions: &[PermissionRule]) -> Vec<(Vec<QueryAction>, PermissionMode)> {
+        permissions
+            .iter()
+            .map(|rule| (rule.actions.clone(), rule.mode.clone()))
+            .collect()
+    }
+
+    /// A bare `PERMISSIONS FULL | NONE` covers every action the statement
+    /// has; a `FOR` group covers only its own (issue #67).
+    #[test]
+    fn reads_bare_and_grouped_permission_clauses() {
+        use QueryAction::{Create, Delete, Execute, Select, Update};
+
+        let analysis = analyze(
+            "DEFINE TABLE a PERMISSIONS FULL;
+             DEFINE TABLE b PERMISSIONS FOR select, create FULL, FOR delete WHERE $auth.id = id;
+             DEFINE TABLE c PERMISSIONS FOR select FULL FOR create NONE;
+             DEFINE FIELD f ON a PERMISSIONS NONE;
+             DEFINE FIELD g ON a PERMISSIONS FOR select, delete FULL;
+             DEFINE FUNCTION fn::g() { 1 } PERMISSIONS FULL;
+             DEFINE FUNCTION fn::h() { 1 } PERMISSIONS WHERE $auth.id = 1;",
+        );
+        let table = |name: &str| {
+            let table = analysis.tables.iter().find(|table| table.name == name);
+            rule_shapes(&table.expect("table").permissions)
+        };
+        let field = |name: &str| {
+            let field = analysis.fields.iter().find(|field| field.name == name);
+            rule_shapes(&field.expect("field").permissions)
+        };
+        let function = |name: &str| {
+            let function = analysis
+                .functions
+                .iter()
+                .find(|function| function.name == name);
+            rule_shapes(&function.expect("function").permissions)
+        };
+
+        assert_eq!(
+            table("a"),
+            vec![(vec![Select, Create, Update, Delete], PermissionMode::Full)]
+        );
+        assert_eq!(
+            table("b"),
+            vec![
+                (vec![Select, Create], PermissionMode::Full),
+                (
+                    vec![Delete],
+                    PermissionMode::Expression("WHERE $auth.id = id".to_string())
+                ),
+            ]
+        );
+        // The engine takes the groups without commas too.
+        assert_eq!(
+            table("c"),
+            vec![
+                (vec![Select], PermissionMode::Full),
+                (vec![Create], PermissionMode::None),
+            ]
+        );
+        assert_eq!(
+            field("f"),
+            vec![(vec![Select, Create, Update], PermissionMode::None)]
+        );
+        // A field has no `delete` permission, so the rule keeps only `select`.
+        assert_eq!(field("g"), vec![(vec![Select], PermissionMode::Full)]);
+        assert_eq!(
+            function("fn::g"),
+            vec![(vec![Execute], PermissionMode::Full)]
+        );
+        assert_eq!(
+            function("fn::h"),
+            vec![(
+                vec![Execute],
+                PermissionMode::Expression("WHERE $auth.id = 1".to_string())
+            )]
+        );
+    }
+
+    /// `PERMISSIONS FOR create;` parses with a MISSING `None`, which is
+    /// tree-sitter's guess and no `NONE`.
+    #[test]
+    fn an_unfinished_permission_clause_is_no_none() {
+        let analysis = analyze("DEFINE TABLE t PERMISSIONS FOR create;");
+        assert!(!analysis.syntax_diagnostics.is_empty());
+        assert_eq!(
+            rule_shapes(&analysis.tables[0].permissions),
+            vec![(
+                vec![QueryAction::Create],
+                PermissionMode::Expression("FOR create".to_string())
+            )]
+        );
+    }
+
+    /// The engine refuses to parse `FOR delete` in a `DEFINE FIELD`'s
+    /// `PERMISSIONS`. It accepts one in an `ALTER FIELD` or a table.
+    #[test]
+    fn delete_permission_on_a_field_is_a_parse_error() {
+        let analysis = analyze("DEFINE FIELD f ON t PERMISSIONS FOR select, delete FULL;");
+        let messages: Vec<_> = analysis
+            .syntax_diagnostics
+            .iter()
+            .map(|diagnostic| diagnostic.message.as_str())
+            .collect();
+        assert_eq!(messages, vec!["Can't define permission DELETE for fields."]);
+        for source in [
+            "ALTER FIELD f ON t PERMISSIONS FOR delete FULL;",
+            "DEFINE TABLE t PERMISSIONS FOR delete FULL;",
+        ] {
+            assert!(analyze(source).syntax_diagnostics.is_empty(), "{source}");
+        }
+    }
+
+    /// Each `PERMISSIONS` clause replaces the whole set in the engine, so a
+    /// `DEFINE` with two keeps only the last.
+    #[test]
+    fn the_last_permissions_clause_counts() {
+        use QueryAction::{Create, Execute};
+
+        let analysis = analyze(
+            "DEFINE TABLE t PERMISSIONS FOR select FULL PERMISSIONS FOR create FULL;
+             DEFINE FIELD f ON t PERMISSIONS FULL PERMISSIONS FOR create NONE;
+             DEFINE FUNCTION fn::g() { RETURN 1; } PERMISSIONS FULL PERMISSIONS NONE;",
+        );
+        assert!(analysis.syntax_diagnostics.is_empty());
+        assert_eq!(
+            rule_shapes(&analysis.tables[0].permissions),
+            vec![(vec![Create], PermissionMode::Full)]
+        );
+        assert_eq!(
+            rule_shapes(&analysis.fields[0].permissions),
+            vec![(vec![Create], PermissionMode::None)]
+        );
+        assert_eq!(
+            rule_shapes(&analysis.functions[0].permissions),
+            vec![(vec![Execute], PermissionMode::None)]
+        );
     }
 
     #[test]

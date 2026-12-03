@@ -896,10 +896,11 @@ fn hover_for_table_shows_schema_and_permissions() {
                 name: "account".to_string(),
                 schema_mode: Some("schemafull".to_string()),
                 comment: Some("User accounts".to_string()),
+                // Every table action: one left out is `NONE`, so not public.
                 permissions: vec![PermissionRule {
-                    actions: vec![QueryAction::Select],
+                    actions: QueryAction::TABLE.to_vec(),
                     mode: PermissionMode::Full,
-                    raw: "PERMISSIONS FOR select FULL".to_string(),
+                    raw: "PERMISSIONS FULL".to_string(),
                     origin: SymbolOrigin::Local,
                     location: None,
                 }],
@@ -1174,7 +1175,16 @@ fn error_diagnostic_for_denied_permission() {
         syntax_diagnostics: Vec::new(),
         document_symbols: Vec::new(),
     };
-    let diagnostics = model.semantic_diagnostics(&analysis, &ServerSettings::default());
+    // `NONE` denies only a configured context, not the built-in `viewer`.
+    let settings = ServerSettings {
+        auth_contexts: vec![AuthContext {
+            name: "member".to_string(),
+            ..AuthContext::default()
+        }],
+        active_auth_context: Some("member".to_string()),
+        ..ServerSettings::default()
+    };
+    let diagnostics = model.semantic_diagnostics(&analysis, &settings);
     assert_eq!(diagnostics.len(), 1);
     assert_eq!(
         diagnostics[0].severity,

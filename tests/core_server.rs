@@ -2435,6 +2435,33 @@ async fn hovering_the_table_still_reports_the_table() {
     assert!(!hover.contains("FIELD"), "got {hover}");
 }
 
+/// A table is `public` only when `FULL` covers every action, because an action
+/// with no rule is `NONE`. On a field, an action with no rule is `FULL`.
+#[tokio::test]
+async fn the_permission_posture_reads_the_parsed_clause() {
+    let (core, _, _) = core_with(Default::default(), Default::default());
+    open(
+        &core,
+        "a.surql",
+        "DEFINE TABLE open PERMISSIONS FULL;\n\
+         DEFINE TABLE reads PERMISSIONS FOR select FULL;\n\
+         DEFINE FIELD name ON reads PERMISSIONS FOR select FULL;\n\
+         SELECT name FROM reads;\n\
+         SELECT * FROM open;\n",
+    )
+    .await;
+
+    // `open` spans 14..18 on line 4; `reads` 17..22 and `name` 7..11 on line 3.
+    for (line, character, expected) in [
+        (4, 15, "Permissions: public"),
+        (3, 19, "Permissions: gated"),
+        (3, 8, "Permissions: public"),
+    ] {
+        let hover = hover_text(&core, "a.surql", line, character).await;
+        assert!(hover.contains(expected), "{line}:{character} got {hover}");
+    }
+}
+
 /// A name that is no column of the statement's table still resolves the way it
 /// always did, rather than being claimed as a column.
 #[tokio::test]
