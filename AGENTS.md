@@ -83,6 +83,9 @@ Facts a machine consumer must know:
   it. `--config file.json` accepts the same JSON an editor sends the LSP.
 - **`check` never connects to a database.** `SURREALDB_ENDPOINT` has no
   effect on it.
+- **Exit 0 is not proof that SurrealDB accepts the statement.** `check`
+  parses with the pinned grammar and does not run the query. The README
+  section "What `check` cannot detect" lists what it misses.
 
 ## Diagnostic codes
 
@@ -94,6 +97,7 @@ added. Key repairs on the code, not the message text.
 | --- | --- | --- |
 | `parse` | error | Tree-sitter could not parse the source (see the false-positive list below). |
 | `unknown-type` | error | A type position holds a word SurrealQL's kind grammar does not have. |
+| `unknown-function` | error | A call to a builtin path SurrealDB does not have (`math::nope(1)`, `foo::bar(1)`); `data` carries the suggestion. Paths under `fn::`, `ext::`, `mod::`, `silo::` and `ml::` are user code and never judged. |
 | `unknown-table` | warning | A queried table reads as a typo of an explicitly defined one. |
 | `unknown-field` | warning | A field not defined on an explicit (closed-schema) table. |
 | `permission-denied` | error | Static permission evaluation proved the active auth context is denied. |
@@ -106,7 +110,7 @@ added. Key repairs on the code, not the message text.
 | `operator-type` | error | Operand types SurrealDB's operator tables reject (`"a" + 1`). |
 | `unknown-method` | error | A method the receiver's type does not have. |
 | `undefined-variable` | error | A `$variable` nothing in scope binds (see `--param`). |
-| `renamed-function` | warning | A builtin called by a name SurrealDB has renamed; `data` carries the new name. |
+| `renamed-function` | error | A builtin called by a name SurrealDB has renamed (`type::thing`). The engine rejects the old name at parse time; `data` carries the new name. |
 | `not-callable` | warning | A name the parser accepts but no implementation backs in call form. |
 | `field-type` | error | A `DEFINE FIELD` whose `DEFAULT`/`VALUE`/`COMPUTED` cannot satisfy the declared type. |
 | `too-deep` | warning | A statement nested more than 256 levels deep, left out of the analysis. Nothing in it was checked. |

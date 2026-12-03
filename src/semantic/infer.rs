@@ -27,7 +27,7 @@ use tree_sitter::Node;
 use crate::config::ServerSettings;
 use strsim::jaro_winkler;
 
-use crate::grammar::{SPECIAL_VARIABLES, builtin_return_type, builtin_signature, renamed_builtin};
+use crate::grammar::{SPECIAL_VARIABLES, builtin_return_type, builtin_signature};
 use crate::semantic::assign::{
     ElementFault, ObjectFault, Verdict, assignable, element_faults, object_faults,
 };
@@ -2520,19 +2520,6 @@ fn check_one_call(node: Node<'_>, ctx: &TypeCtx<'_>, out: &mut Vec<Diagnostic>) 
     {
         return;
     }
-    // A name SurrealDB has renamed. The engine records the replacement itself
-    // and still accepts the old spelling, so this is a warning with a quick fix
-    // (`code_action`), not an error.
-    if let Some(current) = renamed_builtin(name)
-        && let Some(name_node) = k::find_child(node, k::FUNCTION_NAME)
-    {
-        out.push(warning(
-            node_range(ctx, name_node),
-            codes::RENAMED_FUNCTION,
-            format!("`{name}` has been renamed to `{current}`."),
-        ));
-    }
-
     let Some(arg_list) = k::find_child(node, k::ARGUMENT_LIST) else {
         return;
     };

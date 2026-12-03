@@ -2,6 +2,36 @@
 
 ## Unreleased
 
+### Added
+
+- **`unknown-function`, a new diagnostic code (error).** A call to a builtin
+  path that SurrealDB does not have, such as `math::nope(1)` or `foo::bar(1)`,
+  is now reported, with the engine's own did-you-mean in the message and as
+  `{"function", "suggestion"}` in `data`. SurrealDB rejects such a call at
+  parse time, so the check runs in the syntax pass and type checking does not
+  turn it off. Calls under `fn::`, `ext::`, `mod::`, `silo::` and `ml::` name
+  user code and are never judged.
+  ([#66](https://github.com/surrealdb/surrealql-language-server/issues/66))
+
+### Changed
+
+- **`renamed-function` is now an error, not a warning.** SurrealDB 3.3.5 and
+  4.0.1 reject an old spelling such as `type::thing(…)` at parse time, so
+  `check` exited 0 on a statement that cannot run. The check moved to the
+  syntax pass, so type checking no longer turns it off, and `data` now holds
+  `{"function", "suggestion"}`. The quick fix is unchanged.
+  ([#66](https://github.com/surrealdb/surrealql-language-server/issues/66))
+- `grammar::is_builtin_function` no longer resolves old spellings, so
+  `is_builtin_function("type::thing")` is now `false`, as its documentation
+  already said. It now also accepts constants such as `math::PI`.
+
+### Fixed
+
+- `SELECT * FROM person WHERE;` is now a `parse` error. The grammar accepts a
+  `WHERE` with no condition, but SurrealDB does not, so `check` exited 0 on a
+  statement that cannot run.
+  ([#66](https://github.com/surrealdb/surrealql-language-server/issues/66))
+
 ## 0.6.4 — 2026-11-17
 
 ### Grammar
