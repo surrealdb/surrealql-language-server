@@ -21,6 +21,12 @@ inconsistencies (#23). For this server that means:
 - **A block `IF` as an expression.** `PERMISSIONS FOR create WHERE (IF kind =
   'a' { true } ELSE { false })` and `RETURN { acc: IF $skip { 1 } ELSE { 2 } }`
   each reported a `parse` error at `cb2e6b5`.
+- **`DEFINE SEQUENCE`** (#55). `cb2e6b5` had no rule for it, so `DEFINE
+  SEQUENCE my_seq;` reported a `parse` error. `329dcec` accepts
+  `[IF NOT EXISTS | OVERWRITE] <name>` and then `BATCH`, `START` and
+  `TIMEOUT` in any order, as SurrealDB 3.3.5 does. SurrealDB 4.0.1 accepts
+  them only in that order, so the grammar accepts more than 4.0.1 does, but
+  rejects no form that either engine accepts.
 - **`SYSTEM`, `RETRY` and `MAXDEPTH`** are grammar keywords, so they leave
   `OFFERS_THE_GRAMMAR_CANNOT_PARSE` in
   [`src/core/statement_shape.rs`](../src/core/statement_shape.rs); the two

@@ -7082,3 +7082,30 @@ fn a_block_if_as_an_object_value_parses() {
         messages_of(&diagnostics)
     );
 }
+
+// ---------------------------------------------------------------------------
+// Grammar pin `329dcec` — DEFINE SEQUENCE
+// ---------------------------------------------------------------------------
+//
+// Issue #55: at `cb2e6b5` the grammar had no `DEFINE SEQUENCE`, so each
+// statement below reported a `parse` error. The clauses are in the order
+// SurrealDB 4.0.1 requires; 3.3.5 accepts any order.
+
+#[test]
+fn define_sequence_parses() {
+    for statement in [
+        "DEFINE SEQUENCE my_seq;",
+        "DEFINE SEQUENCE my_other_seq START 3000;",
+        "DEFINE SEQUENCE IF NOT EXISTS seq BATCH 100;",
+        "DEFINE SEQUENCE OVERWRITE seq BATCH 250 START -25;",
+        "DEFINE SEQUENCE seq TIMEOUT 5s;",
+        "DEFINE SEQUENCE seq BATCH 1000 START 0 TIMEOUT 5s;",
+    ] {
+        let diagnostics = diagnostics_for(statement);
+        assert!(
+            diagnostics.is_empty(),
+            "`{statement}` got {:?}",
+            messages_of(&diagnostics)
+        );
+    }
+}
