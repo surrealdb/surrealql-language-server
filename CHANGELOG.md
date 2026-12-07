@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Grammar
+
+- The grammar pin moves from `329dcec` to `485bf89`. A comma after the last
+  `PERMISSIONS FOR` group, as in `PERMISSIONS FOR select FULL, COMMENT "x"`,
+  no longer reports a `parse` error. SurrealDB 3.3.5 and 4.0.1 accept it. See
+  `docs/grammar-gaps.md`.
+
 ### Added
 
 - **`unknown-function`, a new diagnostic code (error).** A call to a builtin

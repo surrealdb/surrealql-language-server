@@ -1,12 +1,31 @@
 # Grammar Gaps
 
 The language server compiles against the tree-sitter SurrealQL grammar
-pinned to commit `329dcec0a057e4bc25d71e2c97e16c391573ecb0`
+pinned to commit `485bf895dcdc0f0f8e7f829cff8dda5d64e5724b`
 (`GRAMMAR_REF` in [`scripts/setup-grammar.sh`](../scripts/setup-grammar.sh),
 which CI and the release workflow both call).
 The analysis layer in [`src/semantic/node_kind.rs`](../src/semantic/node_kind.rs)
 is coupled to that revision's node kinds — bump the pin and the
 constants together.
+
+## Fixed by the `485bf89` pin
+
+The pin moved from `329dcec` to `485bf89` (grammar
+[#25](https://github.com/surrealdb/surrealql-tree-sitter/pull/25)) for one
+shape:
+
+- **A comma after the last permission group.** SurrealDB eats one comma after
+  every `PERMISSIONS FOR` group and stops when no `FOR` follows (`permissions`
+  in `parser-next/src/parse/stmt/define.rs` at v4.0.1). So `PERMISSIONS FOR
+  select FULL,;` and `PERMISSIONS FOR select FULL, COMMENT "x"` are valid, and
+  SurrealDB 3.3.5 and 4.0.1 both accept them. At `329dcec` each reported a
+  `parse` error at the comma. `INFO FOR DB` does not print this comma, so
+  only a schema written by hand has it.
+
+The comma is anonymous, so no tree changed where the input already parsed,
+and `node_kind.rs` needed no change. A group without its own `FOR`, as in
+`FOR select FULL, create WHERE …`, is still a `parse` error, as it is in the
+engine. Guard test: `tests/lsp.rs` (the *Grammar pin `485bf89`* section).
 
 ## Fixed by the `329dcec` pin
 

@@ -9,7 +9,7 @@ TARGET="$(dirname "$PWD")/surrealql-tree-sitter"
 # node kinds, so an unpinned `master` can silently break analysis when the
 # grammar changes shape. Bump this deliberately alongside any node_kind.rs
 # update. Override with GRAMMAR_REF for local grammar development.
-GRAMMAR_REF="${GRAMMAR_REF:-329dcec0a057e4bc25d71e2c97e16c391573ecb0}"
+GRAMMAR_REF="${GRAMMAR_REF:-485bf895dcdc0f0f8e7f829cff8dda5d64e5724b}"
 
 if [ -d "$TARGET" ]; then
     # Never disturb an existing checkout — a grammar developer may have
