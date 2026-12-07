@@ -56,7 +56,7 @@ pub enum ValueKind {
 
 impl ValueKind {
     /// True for every kind the engine wraps in `Value::Number`.
-    fn is_number(self) -> bool {
+    pub fn is_number(self) -> bool {
         matches!(self, Self::Int | Self::Float | Self::Decimal | Self::Number)
     }
 
@@ -91,6 +91,7 @@ pub enum ArithOp {
     Sub,
     Mul,
     Div,
+    Rem,
     Pow,
 }
 
@@ -106,6 +107,7 @@ impl ArithOp {
             "-" => Self::Sub,
             "*" | "×" => Self::Mul,
             "/" | "÷" => Self::Div,
+            "%" => Self::Rem,
             "**" => Self::Pow,
             _ => return None,
         })
@@ -131,6 +133,7 @@ impl ArithOp {
             Self::Sub => "subtraction",
             Self::Mul => "multiplication",
             Self::Div => "division",
+            Self::Rem => "remainder",
             Self::Pow => {
                 return format!("Cannot raise the value `{lhs}` with `{rhs}`.");
             }
@@ -141,13 +144,14 @@ impl ArithOp {
 
 /// The kind `op` produces from these operands, or `None` when the engine fails.
 ///
-/// Transcribed from the `TryAdd`/`TrySub`/`TryMul`/`TryDiv`/`TryPow` impls for
-/// `Value`:
+/// Transcribed from the `TryAdd`/`TrySub`/`TryMul`/`TryDiv`/`TryRem`/`TryPow`
+/// impls for `Value`:
 ///
 /// * addition — `val/mod.rs:648-677`, ten arms
 /// * subtraction — `val/mod.rs:686-712`, nine arms
 /// * multiplication — `val/mod.rs:721-773`, four arms
 /// * division — `val/mod.rs:782-830`, four arms
+/// * remainder — `val/mod.rs:856-864`, one arm, the same in 4.0.1
 /// * power — `val/mod.rs:873-881`, one arm
 ///
 /// Anything absent from those impls reaches the engine's catch-all `bail!`, so
@@ -562,6 +566,7 @@ mod tests {
         assert_eq!(ArithOp::parse("+"), Some(ArithOp::Add));
         assert_eq!(ArithOp::parse("×"), Some(ArithOp::Mul));
         assert_eq!(ArithOp::parse("÷"), Some(ArithOp::Div));
+        assert_eq!(ArithOp::parse("%"), Some(ArithOp::Rem));
         assert_eq!(ArithOp::parse("**"), Some(ArithOp::Pow));
         // `*=` is *all equal* in SurrealQL, and `+=`/`-=` go through the looser
         // increment path. None of them is arithmetic here.

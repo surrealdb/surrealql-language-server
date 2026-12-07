@@ -218,7 +218,8 @@ pub fn infer_expr_type(node: Node<'_>, ctx: &TypeCtx<'_>) -> TypeExpr {
             .map(|inner| infer_expr_type(inner, ctx))
             .unwrap_or(TypeExpr::Unknown),
 
-        k::PREFIX_EXPRESSION => TypeExpr::Scalar("bool".to_string()),
+        // `!x`, `+x`, `-x`. See [`prefix_type`].
+        k::PREFIX_EXPRESSION => prefix_type(node, ctx, &mut Vec::new()),
 
         k::VARIABLE_NAME => ctx
             .bindings
@@ -1561,7 +1562,7 @@ struct Folded {
 
 /// The type of a binary-expression chain, reporting nothing.
 fn chain_type(node: Node<'_>, ctx: &TypeCtx<'_>) -> TypeExpr {
-    // Diagnostics belong to `check_binary_expressions`, which visits each chain
+    // Diagnostics belong to `check_operators`, which visits each chain
     // exactly once. Typing is reached from many places — hover, completion,
     // every other check — so reporting from here would duplicate.
     let mut discarded = Vec::new();
@@ -1674,7 +1675,13 @@ fn fold_chain(
     match grouped {
         Grouped::Leaf(index) => {
             let node = *chain.operands.get(*index)?;
-            let ty = infer_expr_type(node, ctx);
+            // A prefix operand is judged here, where a short-circuited right side
+            // reports into the discarded list, and not by the walk.
+            let ty = if node.kind() == k::PREFIX_EXPRESSION {
+                prefix_type(node, ctx, out)
+            } else {
+                infer_expr_type(node, ctx)
+            };
             let kind = value_kind(&ty)?;
             Some(Folded {
                 ty,
@@ -1730,6 +1737,52 @@ fn fold_chain(
     }
 }
 
+/// The type of `!x`, `+x` or `-x`, recording a negation the engine rejects.
+///
+/// Read from the engine at `9d9a5b069`, as [`crate::semantic::operate`] is.
+/// `!` yields a bool whatever its operand. `+` hands its operand back unchanged
+/// (`exec/physical_expr/ops.rs:405-408`), so `+"a"` is `"a"`. `-` negates a
+/// number and fails on every other kind (`TryNeg for Value`,
+/// `val/mod.rs:890-898`), so `-"a"` is `Cannot negate the value 'string'`.
+/// 4.0.1 agrees on all three, and also negates its new `interval`, which
+/// [`value_kind`](crate::semantic::operate::value_kind) does not model, so an
+/// interval stays silent.
+fn prefix_type(node: Node<'_>, ctx: &TypeCtx<'_>, out: &mut Vec<Diagnostic>) -> TypeExpr {
+    use crate::semantic::operate::value_kind;
+
+    let children: Vec<Node<'_>> = k::named_children(node)
+        .into_iter()
+        .filter(|child| !is_trivia(*child))
+        .collect();
+    let [operator, operand] = children.as_slice() else {
+        return TypeExpr::Unknown;
+    };
+    // `- -$x` nests, and the inner sign is judged on the way.
+    let ty = if operand.kind() == k::PREFIX_EXPRESSION {
+        prefix_type(*operand, ctx, out)
+    } else {
+        infer_expr_type(*operand, ctx)
+    };
+    match k::text_of(ctx.source, *operator) {
+        Some("!") => TypeExpr::Scalar("bool".to_string()),
+        Some("+") => ty,
+        Some("-") => match value_kind(&ty) {
+            Some(kind) if kind.is_number() => kind.as_type(),
+            Some(_) => {
+                out.push(diagnostic(
+                    ctx.lines
+                        .range(ctx.source, node.start_byte(), node.end_byte()),
+                    codes::OPERATOR_TYPE,
+                    format!("Cannot negate the value `{ty}`."),
+                ));
+                TypeExpr::Unknown
+            }
+            None => TypeExpr::Unknown,
+        },
+        _ => TypeExpr::Unknown,
+    }
+}
+
 /// True when the parser lost track immediately beside this node.
 ///
 /// `contains_parse_error` only looks inside a subtree. A construct the grammar
@@ -1745,8 +1798,8 @@ fn has_broken_sibling(node: Node<'_>) -> bool {
         .any(|sibling| sibling.is_error() || sibling.is_missing())
 }
 
-/// Report every arithmetic operand pair SurrealDB rejects.
-fn check_binary_expressions(node: Node<'_>, ctx: &TypeCtx<'_>, out: &mut Vec<Diagnostic>) {
+/// Report every arithmetic operand pair and every negation SurrealDB rejects.
+fn check_operators(node: Node<'_>, ctx: &TypeCtx<'_>, out: &mut Vec<Diagnostic>) {
     // Act at the root of a chain only. Every nested `BinaryExpression`, on
     // either side, is flattened into its root's chain by `push_chain`, and
     // folding from each of them as well would report the same pair once per
@@ -1767,9 +1820,22 @@ fn check_binary_expressions(node: Node<'_>, ctx: &TypeCtx<'_>, out: &mut Vec<Dia
         fold_from(node, ctx, out);
     }
 
+    // A prefix chain is judged from its root too. One that is an operand of a
+    // binary chain is left to that chain's fold, which knows when its right side
+    // never runs (`true || -"a"`).
+    if node.kind() == k::PREFIX_EXPRESSION
+        && node.parent().is_none_or(|parent| {
+            !matches!(parent.kind(), k::BINARY_EXPRESSION | k::PREFIX_EXPRESSION)
+        })
+        && !contains_parse_error(node)
+        && !has_broken_sibling(node)
+    {
+        prefix_type(node, ctx, out);
+    }
+
     let mut cursor = node.walk();
     for child in node.named_children(&mut cursor) {
-        check_binary_expressions(child, ctx, out);
+        check_operators(child, ctx, out);
     }
 }
 
@@ -1797,7 +1863,7 @@ pub fn type_diagnostics(
     check_field_clauses(root, &ctx, settings, &mut diagnostics);
     check_function_returns(root, &ctx, &mut diagnostics);
     check_variables(root, &ctx, settings, &mut diagnostics);
-    check_binary_expressions(root, &ctx, &mut diagnostics);
+    check_operators(root, &ctx, &mut diagnostics);
     diagnostics
 }
 

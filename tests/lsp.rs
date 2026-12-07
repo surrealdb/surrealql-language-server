@@ -3913,6 +3913,37 @@ fn let_bound_variable_types_from_literals() {
 }
 
 #[test]
+fn a_signed_variable_is_bound_to_a_number_not_a_bool() {
+    // Since grammar `329dcec`, a `-` or `+` before anything but a number literal
+    // is a `PrefixExpression`, which was typed `bool` as if it were `!`. Both
+    // engines run these: `$a` is `-2`, and the array is `[1, -2]`.
+    for source in [
+        "LET $h = 2; LET $a: int = -$h;",
+        "LET $w = 1; LET $h = 2; LET $a: array<int> = [$w, -$h];",
+    ] {
+        assert_eq!(
+            faults_with_code(source, "let-type"),
+            Vec::<String>::new(),
+            "`{source}` runs"
+        );
+    }
+    for (value, expected) in [
+        ("-$h", "int"),
+        ("-$f", "float"),
+        ("-$d", "decimal"),
+        // `+` hands any operand back unchanged: `+'a'` is `'a'`.
+        ("+$h", "int"),
+        ("+'a'", "string"),
+        ("!$h", "bool"),
+        // Negating a string fails, so it has no type to give.
+        ("-'a'", "unknown"),
+    ] {
+        let source = format!("LET $h = 2; LET $f = 1.5; LET $d = 1.5dec; LET $v = {value};");
+        assert_eq!(inferred_type_of(&source, "$v"), expected, "`{value}`");
+    }
+}
+
+#[test]
 fn a_typed_variable_satisfies_a_matching_parameter() {
     let source = r#"
         DEFINE FUNCTION fn::take($value: record<user>) { RETURN $value; };
@@ -5179,6 +5210,126 @@ fn a_comparison_is_never_reported() {
         assert!(
             operator_messages(source).is_empty(),
             "`{source}` cannot fail in the engine"
+        );
+    }
+}
+
+// --- Prefix operators and `%` -------------------------------------------------
+//
+// Every case below was run on SurrealDB 3.3.5 and 4.0.1, and both answer alike.
+
+#[test]
+fn a_signed_operand_is_a_number_not_a_bool() {
+    // `-$h` was typed `bool`, as if it were `!$h`. The engine answers `-1`.
+    assert!(operator_messages("LET $h = 2;\nRETURN -$h + 1;").is_empty());
+    assert!(operator_messages("LET $h = 2;\nRETURN +$h + 1;").is_empty());
+    // `!` binds tighter than `+` in the engine too, so this one does fail.
+    assert_eq!(
+        operator_messages("LET $h = 2;\nRETURN !$h + 1;"),
+        vec!["Cannot perform addition with `bool` and `int`.".to_string()]
+    );
+}
+
+#[test]
+fn the_remainder_operator_is_checked() {
+    assert_eq!(
+        operator_messages(r#"RETURN "8" % "3";"#),
+        vec!["Cannot perform remainder with `string` and `string`.".to_string()]
+    );
+    // `TryRem` has one arm, two numbers, so every other pair fails.
+    for source in ["RETURN [1, 2] % 2;", "RETURN 1s % 2;", "RETURN true % 1;"] {
+        assert_eq!(operator_messages(source).len(), 1, "`{source}` fails");
+    }
+    // It binds as tightly as `*`, and the right side of `?:` never runs.
+    for source in ["RETURN 1 + 2 % 2;", r#"RETURN 2 + 1 ?: "a" % 1;"#] {
+        assert!(operator_messages(source).is_empty(), "`{source}` runs");
+    }
+    // Numbers promote as they do for the other operators.
+    for (value, expected) in [
+        ("8 % 3", "int"),
+        ("8 % 3.5", "float"),
+        ("8 % 3dec", "decimal"),
+    ] {
+        assert_eq!(
+            inferred_type_of(&format!("LET $v = {value};"), "$v"),
+            expected,
+            "`{value}`"
+        );
+    }
+}
+
+#[test]
+fn a_negated_non_number_is_caught() {
+    assert_eq!(
+        operator_messages(r#"RETURN -"a";"#),
+        vec!["Cannot negate the value `string`.".to_string()]
+    );
+    assert_eq!(
+        operator_messages("RETURN -[1, 2, 3];"),
+        vec!["Cannot negate the value `array<int>`.".to_string()]
+    );
+    // `TryNeg` accepts a number only, so every other kind fails.
+    for source in [
+        "RETURN -{1, 2};",
+        "RETURN -{a: 1};",
+        "RETURN -true;",
+        "RETURN -user:1;",
+        "LET $d = 1s;\nRETURN -$d;",
+        r#"RETURN -d"2024-01-01T00:00:00Z";"#,
+    ] {
+        assert_eq!(operator_messages(source).len(), 1, "`{source}` fails");
+    }
+}
+
+#[test]
+fn a_negation_is_reported_once_and_only_where_it_runs() {
+    // Nested, inside a chain or a call, or as a `LET` value: one diagnostic,
+    // and no second one for the value it never produced.
+    for source in [
+        r#"RETURN - -"a";"#,
+        r#"RETURN -(-"a");"#,
+        r#"RETURN ! -"a";"#,
+        r#"RETURN [1, -"a"];"#,
+        r#"RETURN 1 + -"a";"#,
+        r#"RETURN math::abs(-"a");"#,
+        r#"LET $a: int = -"a";"#,
+        // The left side of `??` always runs.
+        r#"RETURN -"a" ?? 1;"#,
+    ] {
+        assert_eq!(
+            messages_of(&diagnostics_for(source)),
+            vec!["Cannot negate the value `string`.".to_string()],
+            "`{source}`"
+        );
+    }
+    // The right side of `||` never runs: the engine answers `true`.
+    assert!(operator_messages(r#"RETURN true || -"a";"#).is_empty());
+    // A number, a cast to one, or an operand that is not provably one kind.
+    for source in [
+        r#"RETURN -<int>"5";"#,
+        "RETURN -(1 + 2);",
+        r#"RETURN +"a";"#,
+        "DEFINE FUNCTION fn::f($x: number) { RETURN -$x; };",
+        "DEFINE FUNCTION fn::f($x: option<int>) { RETURN -$x; };",
+        "DEFINE FUNCTION fn::f($x) { RETURN -$x; };",
+    ] {
+        assert!(operator_messages(source).is_empty(), "`{source}` is silent");
+    }
+}
+
+#[test]
+fn a_negation_beside_or_around_a_parse_error_is_not_reported() {
+    // An `ERROR` inside the operand, or beside the expression, leaves nothing
+    // reliable to judge, and the `parse` diagnostic already covers it.
+    for source in ["RETURN -[1, , 'a'];", r#"RETURN ,-"a";"#] {
+        let codes = codes_of(&diagnostics_for(source));
+        assert!(
+            codes.contains(&"parse".to_string()),
+            "{source} must fail to parse, or the guard is never reached: {codes:?}"
+        );
+        assert!(
+            !codes.contains(&"operator-type".to_string()),
+            "{source}: {codes:?}"
         );
     }
 }
