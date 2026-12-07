@@ -127,15 +127,15 @@ shapes is a known grammar gap: **do not change the query**, and do not
 "repair" it into something else. The full list with evidence is
 [`docs/grammar-gaps.md`](docs/grammar-gaps.md); the shapes:
 
-- A union type in a `LET` annotation: `LET $a: int | float = 2;`
-- A sized collection type: `LET $b: array<float, 10> = 2;`
-- A nested `SET` target: `CREATE person SET name.first = 'John';`
-- The `%` operator: `8 % 3`
-- Unary minus on a non-number: `-[1, 2, 3]`
-- Mock syntax: `|test:1..4|`
+- A `GRAPHQL_ALIAS` or `GRAPHQL_DEPRECATED` clause on `DEFINE TABLE` or
+  `DEFINE FIELD`: `DEFINE FIELD name ON person TYPE string GRAPHQL_ALIAS "fullName";`
+- A comma after the last `PERMISSIONS` group:
+  `DEFINE TABLE t PERMISSIONS FOR select FULL,;`
+- An `enum` with two or more values (SurrealDB 4.0):
+  `DEFINE FIELD f ON t TYPE enum<'a', 'b'>;`
 
 These are grammar fixes in the `surrealql-tree-sitter` repository, not
-query bugs. Everything else `parse` reports is a real syntax error.
+query bugs. Treat any other `parse` error as a real syntax error.
 
 ## Contributing rules
 

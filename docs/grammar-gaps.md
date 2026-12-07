@@ -18,6 +18,18 @@ constants, `not()` and s-strings (#21), `ACCESS`, `INFO`, `REMOVE` and
 `IF … { } ELSE { }` bodies (#22), and the remaining language-test
 inconsistencies (#23). For this server that means:
 
+- **Seven shapes the engine accepts** (#16). Each was an open gap on this
+  page and reported a `parse` error at `cb2e6b5`: the `%` operator
+  (`RETURN 8 % 3`), a prefix `-` or `+` on anything but a number literal
+  (`RETURN -[1, 2, 3]`), mock syntax outside a `CREATE` target
+  (`RETURN |test:1..4|`), a decimal with a fraction
+  (`math::ceil(-102023.1dec)`), a union type in a `LET` or `DEFINE FUNCTION`
+  parameter (`LET $a: int | float = 2`), a sized collection
+  (`array<float, 10>`, `set<int, 3>`) and a nested `SET` target
+  (`CREATE person SET name.first = 'John'`). A closure parameter still takes
+  a union only in brackets, `|$x: <int | float>| $x`: the engine also reads
+  a bare `|` there as the end of the list. Guard tests: `tests/lsp.rs` (the
+  *Grammar gaps — closed by the `329dcec` pin, and still open* section).
 - **A block `IF` as an expression.** `PERMISSIONS FOR create WHERE (IF kind =
   'a' { true } ELSE { false })` and `RETURN { acc: IF $skip { 1 } ELSE { 2 } }`
   each reported a `parse` error at `cb2e6b5`.
@@ -39,6 +51,13 @@ it parses cleanly; its original failed-line path needs a new fixture. A legacy
 which exposed that return-type inference never implemented the refusal
 `node_kind::LEGACY` documents: `{ IF $c THEN RETURN 1 END; RETURN 'a'; }`
 inferred `string`. `body_return_type` now refuses such a body.
+
+Two more tests had reached their guards only through shapes #16 fixed, and
+passed without reaching them after the move:
+`a_call_with_an_unparseable_argument_is_never_flagged` (a decimal with a
+fraction) and `a_fragment_beside_a_parse_error_is_not_reported` (a mock).
+Each now uses a shape that no grammar revision accepts, and asserts the
+`parse` diagnostic it depends on.
 
 Across an 83-file production schema written for SurrealDB 3.3, the move
 reduced files with a `parse` error from 45 (230 diagnostics) to 2 (2
@@ -140,67 +159,22 @@ of 91 files and regressed none.
   statements produce no query facts (see
   [`docs/pain-points.md`](pain-points.md)).
 
-- **No `%` operator.** Nothing in `grammar.js` holds `'%'`, so `8 % 3`
-  does not parse. The engine supports it at `MulDiv` precedence and
-  rejects `"8" % "3"`, which the arithmetic check therefore cannot reach.
-- **No unary minus.** A sign belongs to the `Number` token
-  (`optional(choice('-', '+'))`) and `PrefixExpression` accepts `!`
-  alone, so `-[1,2,3]` does not parse. The engine rejects it with
-  `Cannot negate the value 'array'`.
-- **Mock syntax does not parse.** `|test:1..4|` yields `ERROR` nodes
-  *around* a `BinaryExpression` rather than inside one, so a guard that
-  only inspects a subtree sees a well-formed fragment. `has_broken_sibling`
-  in `semantic::infer` exists for exactly this shape.
-- **A union type does not parse in a `LET` annotation.** The
-  `ParamDefinition` type slot takes a single type expression, so
-  `LET $a: int | float = 2;` raises a false `parse` diagnostic on
-  SurrealQL the engine accepts. Tracked by
-  `adds_nothing_where_the_grammar_already_fails_to_parse` in
-  [`tests/lsp.rs`](../tests/lsp.rs), which also pins that the type
-  checker adds no second diagnostic on top of the failed parse.
-- **A sized collection type does not parse.** `LET $b: array<float, 10> = 2;`
-  is valid SurrealQL (the second argument bounds the length), but the
-  pinned grammar rejects it, so it too surfaces as a false `parse`
-  error — at least in the `ParamDefinition` slot the tracked examples
-  use. Same tracker test as the union gap; like the nested `SET`
-  target below, the real fix is cross-repo in `surrealql-tree-sitter`,
-  after which the pin moves here.
-- **A union in a `ParamDefinition` does not parse.** `_safeType` is
-  `choice($._singleType, seq('<', $._type, '>'))` and omits `UnionType`,
-  so `LET $a: int | float = 2` and a closure or function parameter typed
-  the same way leave an `ERROR` node; the bracketed `<int | float>` form
-  parses. `DEFINE FIELD … TYPE int | float` is unaffected, because
-  `TypeClause` uses `_type`. `semantic::infer` refuses to type a closure
-  whose parameter list holds an `ERROR`, rather than invent an arity.
-- **A sized collection does not parse.** `array<float, 10>` and
-  `set<int, 3>` produce `ParameterizedType(TypeName, TypeName,
-  ERROR(Int))` — `ParameterizedType` has no comma list. Both are valid
-  engine kinds.
-- **A signed decimal suffix does not parse.** `math::ceil(-102023.1dec)`
-  leaves an `ERROR` in the argument list, which is why the call checks
-  refuse to count arguments in a list that holds one.
-
-- **A `SET` target cannot be a nested field.** `FieldAssignment` is
-  `seq($.Ident, alias($._assignmentOp, $.Operator), choice($.IfElseStatement, $._value))`, so the
-  assigned-to side is a *single* identifier. `CREATE person SET
-  name.first = 'John'` therefore reports ``Invalid SurrealQL syntax near
-  `.first`.`` on valid SurrealQL — the `.first` becomes an `ERROR` sibling
-  inside the `FieldAssignment`. The engine accepts nested targets, and
-  `DEFINE FIELD name.first ON person` already parses (that rule uses
-  `Idiom`), so a schema can declare a field that no `SET` can assign.
-
-  Fix is one token in `grammar.js` — `$.Ident` → `$.Idiom` in
-  `FieldAssignment` — and it regenerates with no new conflicts. Verified
-  against this repo's suite and the SurrealDB corpus sweep. It is a
-  *cross-repo* change: it lands in `surrealql-tree-sitter`, then the pin
-  moves here.
-
-  The analyzer already reads both shapes, so the pin can move without a
-  matching code change: `field_assignment_target` in
-  [`src/semantic/analyzer.rs`](../src/semantic/analyzer.rs) accepts an
-  `Ident` (pinned revision) or an `Idiom` (fixed revision). Note the
-  fixed grammar wraps *every* target in an `Idiom`, including the plain
-  `SET age = 29` case.
+- **`GRAPHQL_ALIAS` and `GRAPHQL_DEPRECATED` do not parse.** Neither word
+  is in `grammar.js`, so `DEFINE TABLE person GRAPHQL_ALIAS "people"` and
+  `DEFINE FIELD name ON person TYPE string GRAPHQL_DEPRECATED "gone"` raise
+  a false `parse` diagnostic. SurrealDB 3.3.5 and 4.0.1 accept either
+  clause, with a string argument, on `DEFINE TABLE` and `DEFINE FIELD`.
+  Completion offers both words anyway, which `OFFERS_THE_GRAMMAR_CANNOT_PARSE`
+  in [`src/core/statement_shape.rs`](../src/core/statement_shape.rs) records.
+- **A comma after the last `PERMISSIONS` group does not parse.**
+  `PermissionsForClause` takes an optional comma *between* groups only, so
+  `DEFINE TABLE t PERMISSIONS FOR select FULL,;` and
+  `… FOR select FULL, COMMENT "x";` raise a false `parse` diagnostic.
+  SurrealDB 3.3.5 and 4.0.1 accept both.
+- **An `enum` with two or more values does not parse.**
+  `ParameterizedType` takes one type argument and an optional length bound,
+  so `enum<'a'>` parses and the second value of `enum<'a', 'b'>` has no
+  slot. SurrealDB 4.0.1 accepts both; 3.3.5 has no `enum` kind.
 
 - **A graph hop names no fields.** `Lookup` is
   `seq(choice($.LookupRight, $.LookupLeft, $.LookupBoth), choice($.Ident,
@@ -237,3 +211,9 @@ of 91 files and regressed none.
 parses (the `*_no_diagnostic` / `*_produces_no_syntax_diagnostics`
 cases). When bumping the grammar pin, run the full suite: those tests
 are the drift alarm for node-kind changes.
+
+The false `parse` diagnostics in the open list above are the ones
+[`AGENTS.md`](../AGENTS.md) tells agents to leave alone, and
+`the_known_grammar_gaps_still_fail_to_parse` pins them the other way: a
+pin move that fixes one fails it until the entry moves to that pin's
+*Fixed by* section, here and in `AGENTS.md`.
