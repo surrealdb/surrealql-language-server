@@ -523,6 +523,13 @@ fn stays_silent_for_every_type_the_engine_accepts() {
 }
 
 #[test]
+fn stays_silent_for_an_enum_of_string_values() {
+    // The loop above writes a bare `enum`, which SurrealDB 4.0 rejects
+    // (`enum_kind` expects `<`). This is the form the engine accepts.
+    assert!(unknown_type_messages("LET $a: enum<'x'> = 'x';").is_empty());
+}
+
+#[test]
 fn stays_silent_for_an_upper_case_spelling() {
     // The engine lexes type names through `UniCase`, so `INT` parses.
     for source in [
@@ -546,6 +553,7 @@ fn stays_silent_for_a_table_bucket_or_geometry_argument() {
     for source in [
         "LET $a: record<person> = 2;",
         "LET $b: table<person> = 2;",
+        "LET $b2: tb<person> = 2;",
         "LET $c: file<bucket> = 2;",
         "LET $d: geometry<multipoint> = 2;",
         "LET $e: option<array<record<person>>> = 2;",

@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Fixed
+
+- **`unknown-type` reported type names SurrealDB 4.0 accepts.** `DEFINE
+  FIELD c ON t TYPE i8` and `… TYPE f16` failed `check` with exit 1. The
+  sized number types (`i8` … `u64`, `f16` … `f64`), `bigdecimal`, `date`,
+  `time`, `timestamp`, `interval`, `enum` and the `tb` alias of `table` are
+  now known. A name SurrealDB does not have, such as `int32`, is still
+  reported. An `enum` with two or more values (`enum<'a', 'b'>`) is still a
+  `parse` error: the pinned grammar does not parse it yet.
+  ([#65](https://github.com/surrealdb/surrealql-language-server/issues/65))
 ### Changed
 
 - **The builtin catalogue now comes from SurrealDB v4.0.1** (`1126de404`),
