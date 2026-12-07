@@ -225,9 +225,10 @@ anyway.
 
 #### `analysis.maxSyntaxDiagnostics`
 
-Upper bound on **syntax** diagnostics (`parse`, `unknown-type`) per document, so
-a pathological buffer cannot flood the problems panel. Default `2000`, raised
-from `100`. Set it to `0` to report every one.
+Upper bound on **syntax** diagnostics (`parse`, `unknown-type`,
+`unknown-function`, `renamed-function`) per document, so a pathological buffer
+cannot flood the problems panel. Default `2000`, raised from `100`. Set it to
+`0` to report every one.
 
 ```jsonc
 { "surrealql": { "analysis": { "maxSyntaxDiagnostics": 0 } } }
@@ -247,7 +248,7 @@ open.
 
 | Key | Default | Effect when `false` |
 | --- | --- | --- |
-| `analysis.enableTypeChecking` | `true` | Turns off the whole type pass: `argument-type`, `argument-count`, `let-type`, `return-type`, `operator-type`, `unknown-method`, `undefined-variable`, `field-type`, `renamed-function`, `not-callable`. `unknown-type` survives — it is a syntax fault. |
+| `analysis.enableTypeChecking` | `true` | Turns off the whole type pass: `argument-type`, `argument-count`, `let-type`, `return-type`, `operator-type`, `unknown-method`, `undefined-variable`, `field-type`, `not-callable`. `unknown-type`, `unknown-function` and `renamed-function` survive — they are syntax faults. |
 | `analysis.enablePermissionAnalysis` | `true` | Turns off `permission-denied` and `permission-unknown` on every table. |
 | `analysis.externalParams` | `[]` | Not a toggle: names the variables your caller binds at runtime (`db.query(sql).bind(("id", id))`, or Surrealist's variables panel) so `undefined-variable` does not flag them. |
 
@@ -284,6 +285,29 @@ the older spelling, still works and prints the same bytes.
   "exitCode": 0
 }
 ```
+
+### What `check` cannot detect
+
+`check` reads the source and does not run it. Exit code 0 means that `check`
+found no fault. It does not prove that SurrealDB accepts the statement.
+
+These faults are outside what `check` can see:
+
+- **Syntax that the grammar and the engine disagree on.** `check` parses with
+  the pinned tree-sitter grammar, not with the SurrealDB parser. Each accepts
+  some statements that the other rejects.
+  [`docs/grammar-gaps.md`](docs/grammar-gaps.md) lists the known differences.
+- **Faults that depend on data.** `check` does not connect to a database, so
+  it cannot see record contents, `$param` values bound at run time, or the
+  result of a row-level permission.
+- **Functions that it cannot see.** A call to a `fn::` function that is not
+  defined in the checked files or in `--workspace` is not checked. Calls to
+  `ext::`, `mod::`, `silo::` and `ml::` functions are never checked.
+- **Builtins from a different SurrealDB release.** The builtin catalogue,
+  [`builtins.json`](builtins.json), comes from one SurrealDB release. A
+  function or a namespace that a later release adds is reported as
+  `unknown-function`, and a function that a later release removes is not
+  reported.
 
 [`AGENTS.md`](AGENTS.md) is the agent-facing contract: the check loop, the
 diagnostic-code table, and the known grammar gaps an agent must not "fix".

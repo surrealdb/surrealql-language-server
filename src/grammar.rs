@@ -893,13 +893,17 @@ pub fn builtin_signature(name: &str) -> Option<&'static BuiltinSignature> {
     GENERATED_INDEX.get(normalized.as_str())
 }
 
-/// True when the engine's parser accepts this name.
+/// True when the engine's parser accepts this name: a function or a constant
+/// in its builtin table, ignoring ASCII case.
 ///
 /// Wider than [`builtin_function`], which only knows the 79 hand-written
-/// entries that carry prose.
+/// entries that carry prose. It resolves no old spelling, because the engine
+/// does not either: `type::thing` is a parse error in 3.3.5 and 4.0.1.
 pub fn is_builtin_function(name: &str) -> bool {
-    let normalized = normalize_builtin_function_name(name);
-    GENERATED_INDEX.contains_key(normalized.as_str())
+    GENERATED_INDEX.contains_key(name.to_ascii_lowercase().as_str())
+        || GENERATED_CONSTANTS
+            .iter()
+            .any(|constant| constant.eq_ignore_ascii_case(name))
 }
 
 /// The current spelling of a renamed function, when `name` is an old one.
@@ -1011,6 +1015,7 @@ mod tests {
         assert!(is_builtin_function("vector::distance::knn"));
         assert!(is_builtin_function("crypto::argon2::compare"));
         assert!(!is_builtin_function("string::definitely_not_a_function"));
+        assert!(!is_builtin_function("type::thing"));
     }
 
     #[test]

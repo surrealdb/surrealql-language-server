@@ -112,8 +112,9 @@ pub struct AnalysisSettings {
         alias = "schemaless_diagnostics"
     )]
     pub schemaless_diagnostics: String,
-    /// Upper bound on **syntax** diagnostics (`parse`, `unknown-type`) per
-    /// document, so a pathological buffer cannot flood the problems panel.
+    /// Upper bound on **syntax** diagnostics (`parse`, `unknown-type`,
+    /// `unknown-function`, `renamed-function`) per document, so a pathological
+    /// buffer cannot flood the problems panel.
     /// `0` reports every one.
     ///
     /// This counts diagnostics, not lines — no setting here limits how long a

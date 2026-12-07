@@ -211,7 +211,7 @@ async fn a_single_parameter_builtin_gets_no_inlay_hint() {
 }
 
 #[tokio::test]
-async fn a_renamed_builtin_warns_and_offers_the_current_spelling() {
+async fn a_renamed_builtin_is_an_error_and_offers_the_current_spelling() {
     let (core, notifier, _) = core_with(Default::default(), Default::default());
     open(&core, "a.surql", "RETURN type::thing('person', 'one');").await;
 
@@ -227,8 +227,8 @@ async fn a_renamed_builtin_warns_and_offers_the_current_spelling() {
     assert_eq!(renamed.len(), 1, "got {diagnostics:?}");
     assert_eq!(
         renamed[0].severity,
-        Some(DiagnosticSeverity::WARNING),
-        "the engine still accepts the old name"
+        Some(DiagnosticSeverity::ERROR),
+        "SurrealDB 3.3.5 and 4.0.1 reject the old name at parse time"
     );
     assert!(renamed[0].message.contains("renamed to `type::record`"));
 

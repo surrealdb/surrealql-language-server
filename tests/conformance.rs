@@ -44,13 +44,13 @@ fn uri(path: &str) -> Uri {
 
 /// Every diagnostic this sweep judges for one document.
 ///
-/// The semantic diagnostics, plus the one syntax diagnostic this crate reasons
-/// about rather than merely relays: `unknown-type`. The other syntax codes are
-/// left out on purpose — `parse` reports whatever the tree-sitter grammar cannot
-/// read, including two shapes it rejects although SurrealDB accepts them
-/// (a union in a `ParamDefinition`, and `array<float, 10>`). Those are grammar
-/// defects tracked separately, and pulling them in would bury a real regression
-/// in known noise.
+/// The semantic diagnostics, plus the three syntax diagnostics this crate
+/// reasons about rather than merely relays: `unknown-type`, `unknown-function`
+/// and `renamed-function`. The other syntax codes are left out on purpose —
+/// `parse` reports whatever the tree-sitter grammar cannot read, including two
+/// shapes it rejects although SurrealDB accepts them (a union in a
+/// `ParamDefinition`, and `array<float, 10>`). Those are grammar defects tracked
+/// separately, and pulling them in would bury a real regression in known noise.
 fn diagnostics_for(source: &str) -> Vec<Diagnostic> {
     let Some(analysis) = analyze_document(uri("q.surql"), source, SymbolOrigin::Local) else {
         return Vec::new();
@@ -66,7 +66,10 @@ fn diagnostics_for(source: &str) -> Vec<Diagnostic> {
             .syntax_diagnostics
             .iter()
             .filter(|diagnostic| {
-                diagnostic.code == Some(NumberOrString::String("unknown-type".to_string()))
+                matches!(&diagnostic.code, Some(NumberOrString::String(code))
+                    if code == "unknown-type"
+                        || code == "unknown-function"
+                        || code == "renamed-function")
             })
             .cloned(),
     );
@@ -92,6 +95,8 @@ fn argument_diagnostics(source: &str) -> Vec<(String, String)> {
                     || code == "operator-type"
                     || code == "unknown-method"
                     || code == "unknown-type"
+                    || code == "unknown-function"
+                    || code == "renamed-function"
                     || code == "field-type" =>
             {
                 Some((code.clone(), diagnostic.message.clone()))
@@ -308,6 +313,18 @@ const EXPECTED: &[(&str, &str)] = &[
     (
         "reproductions/value_clause_type_validation.surql",
         "field-type",
+    ),
+    // `string::slayce()`, declared as `parsing-error = "Invalid
+    // function/constant path, did you maybe mean `string::slice`"`.
+    (
+        "language/functions/path_hints/typo_hint.surql",
+        "unknown-function",
+    ),
+    // `type::thing("person", "one")`, declared as `parsing-error = "Invalid
+    // function/constant path, did you maybe mean `type::record`"`.
+    (
+        "language/functions/path_hints/deprecated_path_hint.surql",
+        "renamed-function",
     ),
 ];
 

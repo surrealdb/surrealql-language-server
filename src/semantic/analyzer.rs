@@ -2087,6 +2087,39 @@ fn collect_node_diagnostics(
         return;
     }
 
+    // `WHERE` with nothing after it. The grammar makes the condition optional,
+    // so tree-sitter leaves no `ERROR`/`MISSING` node, but the engine refuses it
+    // at parse time: `Unexpected token ';', expected an expression`.
+    if node.kind() == k::WHERE_CLAUSE
+        && k::named_children(node)
+            .iter()
+            .all(|child| k::is_keyword(*child) || child.is_extra())
+    {
+        push_parse_diagnostic(
+            Diagnostic {
+                range: lines.range(source, node.start_byte(), node.end_byte()),
+                severity: Some(DiagnosticSeverity::ERROR),
+                code: codes::as_code(codes::PARSE),
+                source: Some("surreal-language-server".to_string()),
+                message: "Expected an expression after `WHERE`.".to_string(),
+                ..Diagnostic::default()
+            },
+            parse_rows,
+            diagnostics,
+        );
+        return;
+    }
+
+    // A builtin path the engine does not have, or an old spelling of one. Like
+    // `unknown-type`, the engine refuses to parse it, so it belongs in the
+    // syntax pass. No `return`: the arguments can hold more calls.
+    if node.kind() == k::FUNCTION_CALL
+        && !parse_failure_on_line(parse_rows, node)
+        && let Some(diagnostic) = unknown_function_diagnostic(source, lines, node)
+    {
+        diagnostics.push(diagnostic);
+    }
+
     // `DEFINE FIELD … PERMISSIONS FOR delete …`: the grammar takes it, and the
     // engine refuses to parse it.
     if node.kind() == k::PERMISSION_GROUP
@@ -2199,6 +2232,92 @@ fn unknown_type_diagnostic(source: &str, lines: &LineIndex, node: Node<'_>) -> O
                 object.insert("table".to_string(), serde_json::Value::String(table));
             }
             payload
+        }),
+        ..Diagnostic::default()
+    })
+}
+
+/// The first path segments that name user code. The engine never looks these
+/// paths up in its builtin table (`ident_primary`,
+/// `parser-next/src/parse/expr.rs` at v4.0.1); every other `a::b(…)` is a
+/// builtin path. `ext::` is new in 4.0.
+const USER_CODE_PREFIXES: &[&str] = &["fn", "ext", "mod", "silo", "ml"];
+
+/// `math::nope(1)` or `type::thing(…)` — a call to a builtin path the engine's
+/// table does not have. SurrealDB looks every builtin path up at parse time and
+/// rejects an unknown one with `Invalid function/constant path, did you maybe
+/// mean …`. An old spelling is rejected the same way, but the engine names its
+/// replacement, so it is reported as `renamed-function` with the quick fix.
+///
+/// A `MIDDLEWARE` name is not judged: the engine parses it as a free path and
+/// resolves it when a request arrives, so `api::req::max_body` is valid there
+/// although the 3.3 table lacks it.
+fn unknown_function_diagnostic(
+    source: &str,
+    lines: &LineIndex,
+    call: Node<'_>,
+) -> Option<Diagnostic> {
+    if call
+        .parent()
+        .is_some_and(|parent| parent.kind() == k::MIDDLEWARE_CLAUSE)
+    {
+        return None;
+    }
+    let name_node = k::find_child(call, k::FUNCTION_NAME)?;
+    let name = k::text_of(source, name_node)?;
+    let (head, _) = name.split_once("::")?;
+    if USER_CODE_PREFIXES
+        .iter()
+        .any(|prefix| head.eq_ignore_ascii_case(prefix))
+        || crate::grammar::is_builtin_function(name)
+        || has_error_ancestor(call)
+    {
+        return None;
+    }
+
+    // The engine's own pick (`find_suggestion`, `expr/src/parser/lit.rs`): the
+    // replacement of an old spelling first, then the nearest builtin path by
+    // Levenshtein distance under 4, ties broken alphabetically. Linear over
+    // ~460 names, run only on a call already wrong.
+    let (code, message, suggestion) = match crate::grammar::renamed_builtin(name) {
+        Some(current) => (
+            codes::RENAMED_FUNCTION,
+            format!("`{name}` has been renamed to `{current}`."),
+            Some(current),
+        ),
+        None => {
+            let lower = name.to_ascii_lowercase();
+            let suggestion = crate::grammar::GENERATED_FUNCTION_TABLE
+                .iter()
+                .map(|function| function.name)
+                .chain(crate::grammar::GENERATED_CONSTANTS.iter().copied())
+                .map(|path| {
+                    (
+                        strsim::levenshtein(&lower, &path.to_ascii_lowercase()),
+                        path,
+                    )
+                })
+                .filter(|(distance, _)| *distance < 4)
+                .min()
+                .map(|(_, path)| path);
+            let message = match suggestion {
+                Some(candidate) => {
+                    format!("Unknown function `{name}`. Did you mean `{candidate}`?")
+                }
+                None => format!("Unknown function `{name}`."),
+            };
+            (codes::UNKNOWN_FUNCTION, message, suggestion)
+        }
+    };
+    Some(Diagnostic {
+        range: lines.range(source, name_node.start_byte(), name_node.end_byte()),
+        severity: Some(DiagnosticSeverity::ERROR),
+        code: codes::as_code(code),
+        source: Some("surreal-language-server".to_string()),
+        message,
+        data: Some(match suggestion {
+            Some(candidate) => serde_json::json!({ "function": name, "suggestion": candidate }),
+            None => serde_json::json!({ "function": name }),
         }),
         ..Diagnostic::default()
     })

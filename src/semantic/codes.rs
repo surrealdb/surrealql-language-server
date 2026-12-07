@@ -41,9 +41,11 @@ pub const OPERATOR_TYPE: &str = "operator-type";
 pub const UNKNOWN_METHOD: &str = "unknown-method";
 /// A `$variable` reference that nothing in scope binds.
 pub const UNDEFINED_VARIABLE: &str = "undefined-variable";
-/// A builtin function called by a name SurrealDB has renamed. The engine still
-/// accepts it and records the replacement itself, so this is a warning with a
-/// quick fix rather than an error.
+/// A builtin function called by a name SurrealDB has renamed, such as
+/// `type::thing`. The engine rejects the old name at parse time with `Invalid
+/// function/constant path` and suggests `type::record` (3.3.5 and 4.0.1), so
+/// this is an error, reported from the syntax pass with a quick fix. `data`
+/// holds `{"function": …, "suggestion": …}`, as [`UNKNOWN_FUNCTION`] does.
 pub const RENAMED_FUNCTION: &str = "renamed-function";
 /// A builtin the parser accepts that no implementation backs in call form, so
 /// the query parses and then fails at run time. A warning rather than an error,
@@ -65,6 +67,14 @@ pub const FIELD_TYPE: &str = "field-type";
 /// therefore reported from the syntax pass and is not gated by
 /// `analysis.enable_type_checking` — see [`crate::semantic::type_name`].
 pub const UNKNOWN_TYPE: &str = "unknown-type";
+/// A call to a builtin path that SurrealDB does not have, such as
+/// `math::nope(1)` or `foo::bar(1)`. Every path is a builtin path except one
+/// under `fn::`, `ext::`, `mod::`, `silo::` or `ml::`, which name user code.
+/// Like [`UNKNOWN_TYPE`] this is a syntax fault: the engine
+/// rejects the path at parse time with `Invalid function/constant path`, so it
+/// is reported from the syntax pass and is not gated by
+/// `analysis.enable_type_checking`.
+pub const UNKNOWN_FUNCTION: &str = "unknown-function";
 /// A statement whose parse tree is deeper than
 /// [`crate::semantic::analyzer::MAX_TREE_DEPTH`], so it is left out of the
 /// analysis rather than overflowing the stack. A fact about this server, not
