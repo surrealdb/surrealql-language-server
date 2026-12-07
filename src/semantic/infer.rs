@@ -2590,9 +2590,9 @@ fn check_method_call(node: Node<'_>, ctx: &TypeCtx<'_>, out: &mut Vec<Diagnostic
         return;
     };
 
-    // The gate. `None` means we cannot tell which of the engine's twelve tables
+    // The gate. `None` means we cannot tell which of the engine's sixteen tables
     // applies, and picking the wrong one is worse than picking none: `String`
-    // and the catch-all disagree about the arity of four method names.
+    // and the catch-all disagree about the arity of `is_datetime`.
     let receiver_type = infer_expr_type(receiver, ctx);
     let Some(kind) = crate::semantic::method::receiver_kind(&receiver_type) else {
         return;
@@ -2626,9 +2626,10 @@ fn check_method_call(node: Node<'_>, ctx: &TypeCtx<'_>, out: &mut Vec<Diagnostic
     let Some(signature) = builtin_signature(resolved.function) else {
         return;
     };
-    // Deliberately *not* checking `not_callable` here. `value::chain` has no
-    // callable function form — `value::chain(x, f)` parses and then fails — but
-    // `x.chain(f)` is exactly how the engine expects it to be written.
+    // Deliberately *not* checking `not_callable` here. The flag is about the
+    // function form, and a method can work where the function does not:
+    // SurrealDB 3.3's `value::chain(x, f)` parsed and then failed, while
+    // `x.chain(f)` ran.
     if !signature.generated.signature_known {
         return;
     }
@@ -2750,18 +2751,8 @@ fn check_builtin_call(
     let Some(signature) = builtin_signature(name) else {
         return;
     };
-    // The parser accepts the name, but nothing implements it in call form, so
-    // the query parses and then fails at run time. Nine names today, among them
-    // `duration::set_day` and `object::matches`.
-    if signature.generated.not_callable {
-        out.push(warning(
-            node_range(ctx, arg_list),
-            codes::NOT_CALLABLE,
-            format!(
-                "`{name}` parses, but SurrealDB has no implementation to call. \
-                 The query will fail at run time."
-            ),
-        ));
+    if let Some(warning) = not_callable_warning(signature, name, node_range(ctx, arg_list)) {
+        out.push(warning);
         return;
     }
     // The generator could not read this implementation, so an empty parameter
@@ -3205,10 +3196,85 @@ fn diagnostic(range: Range, code: &str, message: String) -> Diagnostic {
     }
 }
 
+/// The warning for a name the parser accepts but nothing implements in call
+/// form, so the query parses and then fails at run time. SurrealDB 3.3 had
+/// nine, among them `duration::set_day`; 4.0.1 has none.
+fn not_callable_warning(
+    signature: &crate::grammar::BuiltinSignature,
+    name: &str,
+    range: Range,
+) -> Option<Diagnostic> {
+    signature.generated.not_callable.then(|| {
+        warning(
+            range,
+            codes::NOT_CALLABLE,
+            format!(
+                "`{name}` parses, but SurrealDB has no implementation to call. \
+                 The query will fail at run time."
+            ),
+        )
+    })
+}
+
 /// A diagnostic for something the engine still accepts.
 fn warning(range: Range, code: &str, message: String) -> Diagnostic {
     Diagnostic {
         severity: Some(DiagnosticSeverity::WARNING),
         ..diagnostic(range, code, message)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ls_types::NumberOrString;
+
+    use super::*;
+    use crate::grammar::{BuiltinSignature, GeneratedFunction};
+
+    /// A catalogue entry the parser accepts and nothing implements. SurrealDB
+    /// 4.0.1 has none, so the tests build one.
+    const PARSES_ONLY: GeneratedFunction = GeneratedFunction {
+        name: "duration::set_day",
+        params: &[],
+        is_async: false,
+        not_callable: true,
+        signature_known: false,
+        returns: "any",
+    };
+
+    fn signature(generated: &'static GeneratedFunction) -> BuiltinSignature {
+        BuiltinSignature {
+            generated,
+            param_types: Vec::new(),
+            return_type: TypeExpr::parse(generated.returns),
+        }
+    }
+
+    #[test]
+    fn a_name_that_cannot_be_called_is_a_warning() {
+        let warning = not_callable_warning(
+            &signature(&PARSES_ONLY),
+            "duration::set_day",
+            Range::default(),
+        )
+        .expect("a warning");
+        // A warning, not an error: the claim rests on reading the engine's
+        // tables rather than on the language definition.
+        assert_eq!(warning.severity, Some(DiagnosticSeverity::WARNING));
+        assert_eq!(
+            warning.code,
+            Some(NumberOrString::String(codes::NOT_CALLABLE.to_string()))
+        );
+    }
+
+    #[test]
+    fn a_callable_name_is_not_warned_about() {
+        const CALLABLE: GeneratedFunction = GeneratedFunction {
+            not_callable: false,
+            ..PARSES_ONLY
+        };
+        assert!(
+            not_callable_warning(&signature(&CALLABLE), "time::day", Range::default()).is_none()
+        );
     }
 }

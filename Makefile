@@ -66,7 +66,10 @@ builtins-check: ## Fail if either committed catalogue file is stale (CI parity)
 
 # Compiles surrealdb-core, so the first run takes a few minutes. Worth it after
 # a SurrealDB version bump: the engine never reads its own return-type registry,
-# so calling the functions is the only way to catch a wrong declaration.
+# so calling the functions is the only way to catch a wrong declaration. The
+# probe links the published `surrealdb-core` in xtask/Cargo.toml, and refuses a
+# checkout of another major version. Raising it to 4.x also needs the root
+# crate's `wasm-bindgen-futures` pin at 0.4.79 or later.
 .PHONY: verify-returns
 verify-returns: ## Check the catalogue's return types against a live engine
 	$(CARGO) run --package xtask --features probe -- \

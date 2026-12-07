@@ -1,13 +1,14 @@
 //! The two engine tables that decide which names exist and where each one is
 //! implemented.
 //!
-//! * `syn/parser/builtin.rs` holds `PATHS`, a `phf_map!` of every name the
-//!   parser accepts. It is the authority on the spelling authors write, and its
-//!   third tuple slot carries the previous spelling for the names that were
-//!   renamed.
+//! * `expr/src/expr/builtin_paths.rs` holds `PATHS`, a `phf_map!` of every
+//!   name the parser accepts. It is the authority on the spelling authors write,
+//!   the `Some(…)` in its tuple carries the previous spelling for the names that
+//!   were renamed, and the last slot names the release the name arrived in.
 //! * `fnc/mod.rs` holds the `dispatch!` tables, which map that spelling to the
-//!   implementation. A name in `PATHS` with no dispatch arm parses and then
-//!   fails at run time.
+//!   implementation. SurrealDB 4 runs queries through its function registry
+//!   (`exec/function/builtin/`) and keeps these tables for scripts and tests,
+//!   so a name counts as callable when either one has it.
 //!
 //! Both files list one entry per line, so these are line scans. The
 //! *signatures* are the part that needs an abstract-syntax-tree parse, and
@@ -27,11 +28,14 @@ pub struct PathEntry {
     pub previous_name: Option<String>,
 }
 
-/// Parse `PATHS` out of `syn/parser/builtin.rs`.
+/// Parse `PATHS` out of `expr/src/expr/builtin_paths.rs`.
 pub fn parse_paths(builtin_rs: &Path) -> Result<Vec<PathEntry>, String> {
     let source = std::fs::read_to_string(builtin_rs)
         .map_err(|error| format!("cannot read {}: {error}", builtin_rs.display()))?;
+    paths_from_source(&source).map_err(|error| format!("{}: {error}", builtin_rs.display()))
+}
 
+fn paths_from_source(source: &str) -> Result<Vec<PathEntry>, String> {
     let mut entries = Vec::new();
     for line in source.lines() {
         let line = line.trim();
@@ -57,15 +61,12 @@ pub fn parse_paths(builtin_rs: &Path) -> Result<Vec<PathEntry>, String> {
     }
 
     if entries.is_empty() {
-        return Err(format!(
-            "found no PATHS entries in {} — the engine's table shape changed",
-            builtin_rs.display()
-        ));
+        return Err("found no PATHS entries — the engine's table shape changed".to_string());
     }
     Ok(entries)
 }
 
-/// The `Some(UniCase::ascii("old::name"))` in an entry's third slot.
+/// The `Some(UniCase::ascii("old::name"))` in an entry's second slot.
 fn previous_name(rest: &str) -> Option<String> {
     let after = rest.split_once("Some(UniCase::ascii(\"")?.1;
     let (name, _) = after.split_once('"')?;
@@ -85,13 +86,11 @@ pub fn parse_dispatch(fnc_mod_rs: &Path) -> Result<BTreeMap<String, String>, Str
     for line in source.lines() {
         let trimmed = line.trim();
         // `"string::len" => string::len,`
-        // `exp(Files) "file::put" => file::put((stk, ctx)).await,`
+        // `"array::all" => array::all(Some(&ev)).await,`
         let Some(rest) = trimmed.split_once('"') else {
             continue;
         };
-        // Only the capability wrapper may precede the literal.
-        let before = rest.0.trim();
-        if !before.is_empty() && !before.starts_with("exp(") {
+        if !rest.0.trim().is_empty() {
             continue;
         }
         let Some((name, after)) = rest.1.split_once('"') else {
@@ -183,8 +182,10 @@ mod tests {
 
     #[test]
     fn a_function_entry_is_read() {
-        let entries =
-            parse_from_str("UniCase::ascii(\"array::at\") => (PathKind::Function, None),");
+        let entries = paths_from_source(
+            "UniCase::ascii(\"array::at\") => (PathKind::Function, None, FIRST),",
+        )
+        .unwrap();
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].name, "array::at");
         assert!(entries[0].is_function);
@@ -193,26 +194,23 @@ mod tests {
 
     #[test]
     fn a_constant_entry_is_marked_as_not_a_function() {
-        let entries = parse_from_str(
-            "UniCase::ascii(\"math::PI\") => (PathKind::Constant(Constant::MathPi), None),",
-        );
+        let entries = paths_from_source(
+            "UniCase::ascii(\"math::PI\") => (PathKind::Constant(Constant::MathPi), None, FIRST),",
+        )
+        .unwrap();
         assert!(!entries[0].is_function);
     }
 
     #[test]
     fn a_renamed_entry_keeps_its_previous_spelling() {
-        let entries = parse_from_str(
-            "UniCase::ascii(\"type::record\") => (PathKind::Function, Some(UniCase::ascii(\"type::thing\"))),",
+        let entries = paths_from_source(
+            "UniCase::ascii(\"duration::from_days\") => (PathKind::Function, Some(UniCase::ascii(\"duration::from::days\")), FIRST),",
+        )
+        .unwrap();
+        assert_eq!(
+            entries[0].previous_name.as_deref(),
+            Some("duration::from::days")
         );
-        assert_eq!(entries[0].previous_name.as_deref(), Some("type::thing"));
-    }
-
-    fn parse_from_str(source: &str) -> Vec<PathEntry> {
-        let dir = std::env::temp_dir().join(format!("xtask-paths-{}", source.len()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let file = dir.join("builtin.rs");
-        std::fs::write(&file, source).unwrap();
-        parse_paths(&file).unwrap()
     }
 
     #[test]
