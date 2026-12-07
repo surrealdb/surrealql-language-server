@@ -788,7 +788,7 @@ impl MergedSemanticModel {
             if !prefix.is_empty() && !method.method.starts_with(prefix) {
                 continue;
             }
-            // The fallback list draws from twelve tables, and `to_string` is on
+            // The fallback list draws from sixteen tables, and `to_string` is on
             // all of them.
             if seen.contains(&method.method) {
                 continue;
@@ -3206,7 +3206,7 @@ mod tests {
         QueryAction, SymbolOrigin, TableDef, TargetResolution, WorkspaceIndex,
     };
 
-    use super::{MergedSemanticModel, is_record_type_context};
+    use super::{MergedSemanticModel, format_generated_function_hover, is_record_type_context};
 
     /// A placeholder parse tree for the `DocumentAnalysis` literals in
     /// these model tests, which exercise the derived fields, not the tree.
@@ -3692,10 +3692,7 @@ mod tests {
             ),
             ("array::at", "array::at(array: array, i: int)"),
             ("crypto::sha256", "crypto::sha256(arg: string)"),
-            (
-                "time::floor",
-                "time::floor(val: datetime, duration: duration)",
-            ),
+            ("time::floor", "time::floor(val: any, duration: duration)"),
         ] {
             let hover = model
                 .hover_markdown_for_token(token, None)
@@ -3730,14 +3727,22 @@ mod tests {
 
     #[test]
     fn hover_marks_a_name_that_parses_but_cannot_be_called() {
-        let model = MergedSemanticModel::default();
-        let hover = model
-            .hover_markdown_for_token("duration::set_day", None)
-            .expect("hover");
-        assert!(
-            hover.contains("no implementation is reachable"),
-            "the nine parse-but-not-callable names should say so:\n{hover}"
-        );
+        // SurrealDB 4.0.1 has no such name, so the entry is built here.
+        const PARSES_ONLY: crate::grammar::GeneratedFunction = crate::grammar::GeneratedFunction {
+            name: "duration::set_day",
+            params: &[],
+            is_async: false,
+            not_callable: true,
+            signature_known: false,
+            returns: "any",
+        };
+        let signature = crate::grammar::BuiltinSignature {
+            generated: &PARSES_ONLY,
+            param_types: Vec::new(),
+            return_type: crate::semantic::type_expr::TypeExpr::parse("any"),
+        };
+        let hover = format_generated_function_hover(&signature, "duration::set_day");
+        assert!(hover.contains("no implementation is reachable"), "{hover}");
     }
 
     #[test]

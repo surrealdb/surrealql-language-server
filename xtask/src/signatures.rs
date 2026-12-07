@@ -9,21 +9,28 @@
 //! ) -> Result<Value>
 //! ```
 //!
-//! This must be an abstract-syntax-tree parse, not a line scan. Of the 326
-//! top-level `pub fn` items under `fnc/`, only 268 fit on one line, a further
-//! 125 functions live in nested `pub mod` blocks, and patterns bind with `mut`
-//! (`array.rs:204`). A regular expression gets all three wrong.
+//! SurrealDB 4 keeps them in two trees: `runtime/src/` holds the pure families,
+//! and `core/src/fnc/` holds the rest and re-exports the pure ones under the
+//! same module paths. [`collect`] reads one tree; the caller merges both.
+//!
+//! This must be an abstract-syntax-tree parse, not a line scan. Signatures span
+//! lines, many functions live in nested `pub mod` blocks, and patterns bind with
+//! `mut`. A regular expression gets all three wrong. Some builtins are not
+//! written as a `pub fn` at all but stamped out by a macro; [`walk`] reads the
+//! two forms the engine uses, `now!` and a fixed-signature `macro_rules!`
+//! template.
 
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use quote::ToTokens;
 use syn::{FnArg, Item, ItemFn, ItemMod, Pat, ReturnType, Type, Visibility};
 
 use crate::engine_tables::strip_raw;
 use crate::kinds::{Param, is_context_type, map_type};
 
-/// One implementation found under `fnc/`, keyed by its Rust path.
+/// One implementation found in a source tree, keyed by its Rust path.
 #[derive(Debug, Clone)]
 pub struct Implementation {
     /// `string::is::alphanum` — the module path, not the name authors write.
@@ -32,13 +39,13 @@ pub struct Implementation {
     pub is_async: bool,
 }
 
-/// Every `pub fn` under `fnc/`, keyed by module path.
+/// Every `pub fn` under `dir` (`fnc/` or `runtime/src/`), keyed by module path.
 ///
 /// Recurses into subdirectories: `api/` holds `api::req::body` and friends in
 /// `req.rs` and `res.rs` rather than in one `api.rs`.
-pub fn collect(fnc_dir: &Path) -> Result<BTreeMap<String, Implementation>, String> {
+pub fn collect(dir: &Path) -> Result<BTreeMap<String, Implementation>, String> {
     let mut found = BTreeMap::new();
-    collect_dir(fnc_dir, "", &mut found)?;
+    collect_dir(dir, "", &mut found)?;
     Ok(found)
 }
 
@@ -108,6 +115,8 @@ fn join(prefix: &str, segment: &str) -> String {
 
 /// Recurse through items, extending the module path at each nested `pub mod`.
 fn walk(items: &[Item], module_path: &str, out: &mut BTreeMap<String, Implementation>) {
+    let mut now = Vec::new();
+    let mut templates: BTreeMap<String, TokenStream> = BTreeMap::new();
     for item in items {
         match item {
             Item::Fn(function) if is_public(&function.vis) => {
@@ -127,9 +136,101 @@ fn walk(items: &[Item], module_path: &str, out: &mut BTreeMap<String, Implementa
                 let segment = strip_raw(&ident);
                 walk(nested, &format!("{module_path}::{segment}"), out);
             }
+            Item::Macro(invocation) if invocation.mac.path.is_ident("now") => {
+                now.extend(now_entries(invocation.mac.tokens.clone()));
+            }
+            Item::Macro(definition) if definition.mac.path.is_ident("macro_rules") => {
+                if let Some(name) = &definition.ident
+                    && let Some(signature) = template_signature(definition.mac.tokens.clone())
+                {
+                    templates.insert(name.to_string(), signature);
+                }
+            }
+            // `calendar_accessor!(day, …)` stamps out `pub fn day` from a
+            // template whose signature is fixed (SurrealDB 4,
+            // `runtime/src/time_kinds.rs`).
+            Item::Macro(invocation) => {
+                let template = invocation
+                    .mac
+                    .path
+                    .get_ident()
+                    .and_then(|name| templates.get(&name.to_string()));
+                if let Some(signature) = template
+                    && let Some(TokenTree::Ident(name)) =
+                        invocation.mac.tokens.clone().into_iter().next()
+                    && let Ok(function) =
+                        syn::parse2::<ItemFn>(quote::quote! { pub fn #name #signature {} })
+                    && let Some(implementation) = read_function(&function, module_path)
+                {
+                    out.insert(implementation.path.clone(), implementation);
+                }
+            }
             _ => {}
         }
     }
+    // `now! { max = max_walk((Vec<Number>,)); }` defines a synchronous `max`
+    // that drives the async `max_walk` to its end, so the two take the same
+    // arguments (SurrealDB 4, `runtime/src/math.rs`).
+    for (name, walk) in now {
+        if let Some(found) = out.get(&format!("{module_path}::{walk}")).cloned() {
+            let path = format!("{module_path}::{name}");
+            out.insert(
+                path.clone(),
+                Implementation {
+                    path,
+                    params: found.params,
+                    is_async: false,
+                },
+            );
+        }
+    }
+}
+
+/// The arguments and return type of the `fn $name(…) -> …` a `macro_rules!`
+/// template defines, when neither mentions another metavariable.
+fn template_signature(tokens: TokenStream) -> Option<TokenStream> {
+    let tokens: Vec<TokenTree> = tokens.into_iter().collect();
+    for (index, token) in tokens.iter().enumerate() {
+        if let TokenTree::Group(group) = token
+            && let Some(found) = template_signature(group.stream())
+        {
+            return Some(found);
+        }
+        if let [
+            TokenTree::Ident(keyword),
+            TokenTree::Punct(dollar),
+            TokenTree::Ident(_),
+            rest @ ..,
+        ] = &tokens[index..]
+            && keyword == "fn"
+            && dollar.as_char() == '$'
+        {
+            // Everything up to the body.
+            let signature: TokenStream = rest
+                .iter()
+                .take_while(|token| !matches!(token, TokenTree::Group(body) if body.delimiter() == Delimiter::Brace))
+                .cloned()
+                .collect();
+            return (!signature.to_string().contains('$')).then_some(signature);
+        }
+    }
+    None
+}
+
+/// The `name = walk` pairs of a `now! { … }` invocation.
+fn now_entries(tokens: TokenStream) -> Vec<(String, String)> {
+    let tokens: Vec<TokenTree> = tokens.into_iter().collect();
+    tokens
+        .windows(3)
+        .filter_map(|window| match window {
+            [
+                TokenTree::Ident(name),
+                TokenTree::Punct(equals),
+                TokenTree::Ident(walk),
+            ] if equals.as_char() == '=' => Some((name.to_string(), walk.to_string())),
+            _ => None,
+        })
+        .collect()
 }
 
 fn is_public(vis: &Visibility) -> bool {
@@ -364,6 +465,66 @@ mod tests {
             "got {:?}",
             found.keys().collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn a_now_entry_takes_its_walk_signature_and_is_synchronous() {
+        let found = parse(
+            "pub async fn max_walk((array,): (Vec<Number>,)) -> Result<Value> { todo!() }
+            now! { max = max_walk((Vec<Number>,)); }",
+        );
+        let max = &found["string::max"];
+        assert_eq!(max.params.len(), 1);
+        assert_eq!(max.params[0].name, "array");
+        assert_eq!(max.params[0].ty, "array<number>");
+        assert!(!max.is_async, "`now!` drives the walk to its end at once");
+    }
+
+    #[test]
+    fn a_fixed_template_stamps_out_its_signature() {
+        let found = parse(
+            "macro_rules! setter {
+                ($name:ident, $path:literal, $old:path) => {
+                    pub fn $name((val, n): (Value, Number)) -> Result<Value> { $old((val, n)) }
+                };
+            }
+            setter!(set_year, \"time::set_year\", super::time::set_year);",
+        );
+        let set_year = &found["string::set_year"];
+        let params: Vec<(&str, &str)> = set_year
+            .params
+            .iter()
+            .map(|param| (param.name.as_str(), param.ty.as_str()))
+            .collect();
+        assert_eq!(params, [("val", "any"), ("n", "number")]);
+    }
+
+    #[test]
+    fn a_template_whose_signature_needs_a_metavariable_is_skipped() {
+        // `now!` itself is such a template, and is read from its walks instead.
+        let found = parse(
+            "macro_rules! generic {
+                ($name:ident, $args:ty) => { pub fn $name(args: $args) -> Result<Value> { todo!() } };
+            }
+            generic!(len, (String,));",
+        );
+        assert!(found.is_empty(), "{found:?}");
+    }
+
+    #[test]
+    fn a_closure_evaluator_is_skipped_as_context() {
+        let found = parse(
+            "pub async fn map(
+                ev: Option<&dyn ClosureEvaluator>,
+                (array, mapper): (Array, Box<Closure>),
+            ) -> Result<Value> { todo!() }",
+        );
+        let types: Vec<&str> = found["string::map"]
+            .params
+            .iter()
+            .map(|param| param.ty.as_str())
+            .collect();
+        assert_eq!(types, ["array", "function"]);
     }
 
     #[test]

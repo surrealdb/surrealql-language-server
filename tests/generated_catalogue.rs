@@ -16,28 +16,79 @@ use surrealql_language_server::grammar_generated::{
 };
 use surrealql_language_server::semantic::type_expr::TypeExpr;
 
-/// The SurrealDB checkout, when this machine has one.
+/// The SurrealDB 4 checkout, when this machine has one, or why there is none.
 ///
 /// `SURREALDB_DIR` first, then the sibling layout the grammar already uses
-/// (`../surrealdb` beside this repository). Returns `None` when neither holds a
-/// checkout, which is the normal case in continuous integration — the tests
-/// that need one skip rather than fail.
-fn surrealdb_dir() -> Option<PathBuf> {
-    let candidates = [
-        std::env::var_os("SURREALDB_DIR").map(PathBuf::from),
-        Some(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../surrealdb")),
-    ];
-    candidates
+/// (`../surrealdb` beside this repository). No checkout is the normal case in
+/// continuous integration — the tests that need one skip rather than fail.
+fn surrealdb_dir() -> Result<PathBuf, String> {
+    pick_checkout(
+        [
+            std::env::var_os("SURREALDB_DIR").map(PathBuf::from),
+            Some(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../surrealdb")),
+        ]
         .into_iter()
-        .flatten()
+        .flatten(),
+    )
+}
+
+/// The first candidate that is a SurrealDB checkout, if it is a 4.x one.
+///
+/// A 3.x checkout is an error, not a reason to try the next candidate: the
+/// generator would only call the catalogue stale against it, and passing over
+/// an explicit `SURREALDB_DIR` would check against a revision nobody chose.
+fn pick_checkout(candidates: impl IntoIterator<Item = PathBuf>) -> Result<PathBuf, String> {
+    let found = candidates
+        .into_iter()
         .find(|path| path.join("surrealdb/core/src/fnc/mod.rs").is_file())
+        .ok_or("no SurrealDB checkout. Set SURREALDB_DIR to run this check.")?;
+    if found
+        .join("surrealdb/expr/src/expr/builtin_paths.rs")
+        .is_file()
+    {
+        return Ok(found);
+    }
+    Err(format!(
+        "{} is a SurrealDB 3.x checkout, and the catalogue comes from 4.x. \
+         Set SURREALDB_DIR to a v4.0.1 checkout to run this check.",
+        found.display()
+    ))
+}
+
+#[test]
+fn a_3x_checkout_named_first_is_reported_not_passed_over() {
+    let root = std::env::temp_dir().join(format!("surrealdb-pick-{}", std::process::id()));
+    let checkout = |name: &str, files: &[&str]| {
+        let dir = root.join(name);
+        for file in files {
+            let path = dir.join("surrealdb").join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "").unwrap();
+        }
+        dir
+    };
+    let old = checkout("old", &["core/src/fnc/mod.rs"]);
+    let new = checkout(
+        "new",
+        &["core/src/fnc/mod.rs", "expr/src/expr/builtin_paths.rs"],
+    );
+    let missing = root.join("missing");
+
+    let error = pick_checkout([old, new.clone()]).unwrap_err();
+    assert!(error.contains("old is a SurrealDB 3.x checkout"), "{error}");
+    assert_eq!(pick_checkout([missing.clone(), new.clone()]), Ok(new));
+    assert!(pick_checkout([missing]).is_err());
+    std::fs::remove_dir_all(&root).unwrap();
 }
 
 #[test]
 fn the_committed_catalogue_matches_the_generator() {
-    let Some(surrealdb) = surrealdb_dir() else {
-        eprintln!("skipping: no SurrealDB checkout. Set SURREALDB_DIR to run this check.");
-        return;
+    let surrealdb = match surrealdb_dir() {
+        Ok(found) => found,
+        Err(reason) => {
+            eprintln!("skipping: {reason}");
+            return;
+        }
     };
 
     let output = Command::new(env!("CARGO"))
@@ -66,8 +117,9 @@ fn the_catalogue_records_which_revision_it_came_from() {
 #[test]
 fn the_catalogue_covers_the_whole_engine_surface() {
     // The engine's own counts, verified against
-    // `syn/parser/builtin.rs` (434 PathKind::Function + 27 PathKind::Constant).
-    assert_eq!(GENERATED_FUNCTIONS.len(), 434);
+    // `expr/src/expr/builtin_paths.rs` (479 PathKind::Function + 27
+    // PathKind::Constant).
+    assert_eq!(GENERATED_FUNCTIONS.len(), 479);
     assert_eq!(GENERATED_CONSTANTS.len(), 27);
     assert_eq!(RENAMED_FUNCTIONS.len(), 62);
 }
@@ -93,6 +145,7 @@ fn only_the_known_exceptions_have_an_unreadable_signature() {
         vec![
             "api::invoke",
             "api::req::body",
+            "api::req::max_body",
             "api::res::body",
             "api::res::header",
             "api::res::headers",
@@ -139,22 +192,13 @@ fn an_unknown_signature_never_looks_like_zero_arity() {
 }
 
 #[test]
-fn the_names_that_parse_but_cannot_be_called_are_the_known_nine() {
-    let mut found: Vec<&str> = PARSES_BUT_NOT_CALLABLE.to_vec();
-    found.sort_unstable();
+fn every_name_that_parses_can_be_called() {
+    // SurrealDB 3.3 had nine: `duration::set_*` and `object::matches` with no
+    // dispatch arm, and `value::chain` as a method only. 4.0 removed the first
+    // eight from the parser and gave `value::chain` an implementation.
     assert_eq!(
-        found,
-        vec![
-            "duration::set_day",
-            "duration::set_hour",
-            "duration::set_minute",
-            "duration::set_month",
-            "duration::set_nanosecond",
-            "duration::set_second",
-            "duration::set_year",
-            "object::matches",
-            "value::chain",
-        ],
+        PARSES_BUT_NOT_CALLABLE,
+        &[] as &[&str],
         "the set of parse-but-not-callable names changed"
     );
 }
@@ -296,7 +340,7 @@ fn the_catalogue_types_the_majority_of_callable_returns() {
 
 #[test]
 fn a_name_that_cannot_be_called_is_never_given_a_return_type() {
-    // The engine refuses to run these nine, so a return type for one of them
+    // The engine refuses to run these, so a return type for one of them
     // would describe a call that always fails.
     for function in GENERATED_FUNCTIONS {
         if function.not_callable {
