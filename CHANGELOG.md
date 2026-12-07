@@ -15,6 +15,15 @@
 
 ### Fixed
 
+- **A `-` or `+` before a variable made it a `bool`.** Since the `329dcec`
+  grammar pin in 0.6.4, `-$h` parses as a prefix expression, and the type
+  checker typed every prefix expression as `bool`, as if it were `!$h`. So
+  `LET $h = 2; LET $a: int = -$h;` reported `let-type` and `RETURN -$h + 1;`
+  reported `operator-type`, and SurrealDB runs both. `-x` now has the number
+  type of its operand, and `+x` the type of its operand. `check` now also
+  reports `%` with an operand that is not a number (`"8" % "3"`) and `-` on a
+  value that is not a number (`-"a"`, `-[1, 2, 3]`), as `operator-type`.
+  SurrealDB 3.3.5 and 4.0.1 reject both.
 - **`unknown-type` reported type names SurrealDB 4.0 accepts.** `DEFINE
   FIELD c ON t TYPE i8` and `… TYPE f16` failed `check` with exit 1. The
   sized number types (`i8` … `u64`, `f16` … `f64`), `bigdecimal`, `date`,

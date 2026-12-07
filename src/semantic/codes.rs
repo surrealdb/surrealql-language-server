@@ -30,7 +30,7 @@ pub const LET_TYPE: &str = "let-type";
 /// fails with `Couldn't coerce return value from function …`.
 pub const RETURN_TYPE: &str = "return-type";
 /// An arithmetic operator whose operand types SurrealDB rejects, such as
-/// `"a" + 1`. The engine fails with `Cannot perform addition with …`
+/// `"a" + 1` or `-"a"`. The engine fails with `Cannot perform addition with …`
 /// (`err/mod.rs`), and the operand tables it checks against are transcribed in
 /// [`crate::semantic::operate`].
 pub const OPERATOR_TYPE: &str = "operator-type";
