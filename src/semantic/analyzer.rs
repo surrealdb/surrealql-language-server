@@ -616,16 +616,22 @@ fn extract_field(
     // `TypeClause(Keyword[TYPE], <type>)` — the second named child is the
     // actual type, which may be `TypeName`, `ParameterizedType`,
     // `UnionType`, or `LiteralType`.
-    let type_expr = children
-        .iter()
-        .find(|child| child.kind() == k::TYPE_CLAUSE)
+    let type_clause = children.iter().find(|child| child.kind() == k::TYPE_CLAUSE);
+    let type_expr = type_clause
         .and_then(|clause| second_type_payload(*clause))
         .and_then(|payload| type_expr_of(payload, source));
+    // 3.x writes `TYPE object FLEXIBLE`, 2.x wrote `FLEXIBLE TYPE object`.
+    let flexible = type_clause.is_some_and(|clause| {
+        k::named_children(*clause)
+            .iter()
+            .any(|child| k::is_kw(*child, source, "FLEXIBLE"))
+    });
 
     let field = FieldDef {
         table: table.clone(),
         name: name.clone(),
         type_expr: type_expr.clone(),
+        flexible,
         comment: extract_comment(node, source, lines),
         permissions: children
             .iter()
@@ -1293,6 +1299,7 @@ fn inferred_field(
         table: table.to_string(),
         name: field.to_string(),
         type_expr,
+        flexible: false,
         comment: Some(format!("Inferred from {} statement.", action_label(action))),
         permissions: Vec::new(),
         origin: SymbolOrigin::Inferred,
@@ -1771,14 +1778,8 @@ fn classify_unresolved_targets(relevant_nodes: &[Node<'_>]) -> TargetResolution 
 
 /// The assigned-to side of a `FieldAssignment`, as `(dotted name, node)`.
 ///
-/// Accepts both grammar shapes. The pinned grammar declares
-/// `FieldAssignment: seq($.Ident, …)`, so a nested target like
-/// `SET name.first = …` does not parse and the whole `.first` lands in an
-/// ERROR node. Once `FieldAssignment` takes an `Idiom`, the target arrives as
-/// one `Idiom` wrapping the dotted parts, and a plain `SET age = …` arrives as
-/// an `Idiom` around a single `Ident` rather than a bare `Ident`.
-///
-/// Reading both keeps this correct either side of that grammar bump.
+/// A single-segment target is a bare `Ident` (`SET age = …`); a path is one
+/// `Idiom` (`SET name.first = …`, `SET tags[0] = …`), read whole.
 fn field_assignment_target<'tree>(
     assignment: Node<'tree>,
     source: &str,

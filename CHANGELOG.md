@@ -27,6 +27,16 @@
   `WHERE` with no condition, but SurrealDB does not, so `check` exited 0 on a
   statement that cannot run.
   ([#66](https://github.com/surrealdb/surrealql-language-server/issues/66))
+- **`unknown-field` flagged nested `SET` targets SurrealDB accepts.** Since
+  the `329dcec` grammar pin (0.6.4), `UPDATE $r SET dragon.name = "Fatalis"`
+  parses, and the `parse` error #56 reports is gone. The whole path then had
+  to match a `DEFINE FIELD`: on a SCHEMAFULL table a key below a `FLEXIBLE`
+  object, a key below an `any` or literal-typed field, and `SET tags[0] = …`
+  each reported `unknown-field`. A nested target is now judged as SurrealDB
+  judges it, by the nearest field defined on its path. A typo below a plain
+  `object` or `option<object>` that is not `FLEXIBLE` (`dragon.nmae`) is
+  still reported.
+  ([#56](https://github.com/surrealdb/surrealql-language-server/issues/56))
 
 ### Changed
 

@@ -129,7 +129,6 @@ shapes is a known grammar gap: **do not change the query**, and do not
 
 - A union type in a `LET` annotation: `LET $a: int | float = 2;`
 - A sized collection type: `LET $b: array<float, 10> = 2;`
-- A nested `SET` target: `CREATE person SET name.first = 'John';`
 - The `%` operator: `8 % 3`
 - Unary minus on a non-number: `-[1, 2, 3]`
 - Mock syntax: `|test:1..4|`
