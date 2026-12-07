@@ -1076,6 +1076,7 @@ fn completion_for_fields_scoped_to_statement_target_table() {
         table: "product".to_string(),
         name: "price".to_string(),
         type_expr: Some(TypeExpr::Scalar("number".to_string())),
+        flexible: false,
         comment: None,
         permissions: Vec::new(),
         origin: SymbolOrigin::Local,
@@ -1615,6 +1616,7 @@ fn workspace_symbols_search_covers_tables_fields_functions() {
                 table: "invoice".to_string(),
                 name: "total".to_string(),
                 type_expr: Some(TypeExpr::Scalar("number".to_string())),
+                flexible: false,
                 comment: None,
                 permissions: Vec::new(),
                 origin: SymbolOrigin::Local,
@@ -5836,13 +5838,15 @@ fn a_nested_set_target_is_extracted_whole() {
     assert_eq!(analysis.query_facts[0].touched_fields, vec!["name.first"]);
 }
 
-/// On a SCHEMAFULL table a nested target is known once its root field is.
-/// SurrealDB 3.3.5 accepts every write in the first `UPDATE` — keys below
-/// `any`, a `FLEXIBLE` object and a literal type, an array element, and a key
-/// below an undefined root on the way to a defined field — and refuses the
-/// second.
+/// On a SCHEMAFULL table a nested target is judged by the nearest field the
+/// schema defines on its path. SurrealDB 3.3.5 accepts every write in the
+/// first `UPDATE`: keys below `any`, a `FLEXIBLE` object or `option<object>`
+/// and a literal type, an array element, and keys below an undefined root on
+/// the way to a defined field. It refuses each `UPDATE` after it: a typo of the
+/// root, keys below a closed `object` or `option<object>`, and an element of an
+/// undefined array.
 #[test]
-fn a_nested_set_target_is_known_once_its_root_field_is() {
+fn a_nested_set_target_is_judged_by_its_nearest_defined_field() {
     let source = "DEFINE TABLE mytable SCHEMAFULL PERMISSIONS FULL;\n\
                   DEFINE FIELD dragon ON mytable TYPE object;\n\
                   DEFINE FIELD dragon.name ON mytable TYPE string;\n\
@@ -5851,9 +5855,17 @@ fn a_nested_set_target_is_known_once_its_root_field_is() {
                   DEFINE FIELD lit ON mytable TYPE { first: string };\n\
                   DEFINE FIELD tags ON mytable TYPE array<string>;\n\
                   DEFINE FIELD a.b ON mytable TYPE option<int>;\n\
+                  DEFINE FIELD o ON mytable TYPE option<object>;\n\
+                  DEFINE FIELD of ON mytable TYPE option<object> FLEXIBLE;\n\
+                  DEFINE FIELD x.y.z ON mytable TYPE option<int>;\n\
                   UPDATE mytable SET dragon.name = 'Fatalis', data.x = 1, \
-                  meta.colour = 'red', lit.first = 'b', tags[0] = 'a', a.c = 1;\n\
-                  UPDATE mytable SET drgon.name = 'Fatalis';";
+                  meta.colour = 'red', lit.first = 'b', tags[0] = 'a', a.c = 1, \
+                  of.k = 1, x.y = { z: 1 }, x.w = 1;\n\
+                  UPDATE mytable SET drgon.name = 'Fatalis';\n\
+                  UPDATE mytable SET dragon.nmae = 'x';\n\
+                  UPDATE mytable SET o.k = 1;\n\
+                  UPDATE mytable SET dragon.inner.x = 1;\n\
+                  UPDATE mytable SET tgas[0] = 'a';";
     let diagnostics = diagnostics_for(source);
     let unknown: Vec<_> = diagnostics
         .iter()
@@ -5862,8 +5874,33 @@ fn a_nested_set_target_is_known_once_its_root_field_is() {
         .collect();
     assert_eq!(
         unknown,
-        ["Unknown field `mytable.drgon.name`. Did you mean `dragon.name`?"]
+        [
+            "Unknown field `mytable.drgon.name`. Did you mean `dragon.name`?",
+            "Unknown field `mytable.dragon.nmae`. Did you mean `dragon.name`?",
+            "Unknown field `mytable.o.k`.",
+            "Unknown field `mytable.dragon.inner.x`. Did you mean `dragon.name`?",
+            "Unknown field `mytable.tgas[0]`.",
+        ]
     );
+}
+
+/// 3.x writes `TYPE object FLEXIBLE`; 2.x wrote `FLEXIBLE TYPE object`.
+#[test]
+fn flexible_is_read_after_or_before_the_type() {
+    for (source, flexible) in [
+        ("DEFINE FIELD meta ON t TYPE object FLEXIBLE;", true),
+        ("DEFINE FIELD meta ON t FLEXIBLE TYPE object;", true),
+        ("DEFINE FIELD meta ON t TYPE object;", false),
+    ] {
+        let analysis =
+            analyze_document(uri("flexible.surql"), source, SymbolOrigin::Local).expect("analysis");
+        assert!(
+            analysis.syntax_diagnostics.is_empty(),
+            "{source}: {:?}",
+            analysis.syntax_diagnostics
+        );
+        assert_eq!(analysis.fields[0].flexible, flexible, "{source}");
+    }
 }
 
 /// A single-segment target stays the bare `Ident` it always was.

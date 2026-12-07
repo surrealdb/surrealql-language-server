@@ -32,9 +32,10 @@
   parses, and the `parse` error #56 reports is gone. The whole path then had
   to match a `DEFINE FIELD`: on a SCHEMAFULL table a key below a `FLEXIBLE`
   object, a key below an `any` or literal-typed field, and `SET tags[0] = …`
-  each reported `unknown-field`. A nested target now counts
-  as known once its root field is defined, so a typo below a defined field
-  (`dragon.nmae`) is no longer reported.
+  each reported `unknown-field`. A nested target is now judged as SurrealDB
+  judges it, by the nearest field defined on its path. A typo below a plain
+  `object` or `option<object>` that is not `FLEXIBLE` (`dragon.nmae`) is
+  still reported.
   ([#56](https://github.com/surrealdb/surrealql-language-server/issues/56))
 
 ### Changed

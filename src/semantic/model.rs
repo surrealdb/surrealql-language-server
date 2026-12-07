@@ -1721,23 +1721,11 @@ impl MergedSemanticModel {
                     // under scrutiny *infers* a field def for every
                     // name it assigns, so only an explicit definition
                     // counts as "known" on a closed schema.
-                    //
-                    // A target is judged by its root (`dragon` of `dragon.name`,
-                    // `tags` of `tags[0]`): SurrealDB admits array elements and
-                    // keys below an `any`, `FLEXIBLE` or literal-typed field, and
-                    // below an undefined root on the way to a defined field.
-                    // shortcut: a typo below a closed `object` goes unreported;
-                    // judge the whole path once `FieldDef` keeps `FLEXIBLE`.
-                    let root = field.split(['.', '[', '…']).next().unwrap_or(field);
-                    let explicitly_defined = self.fields.get(table).is_some_and(|by_name| {
-                        by_name.iter().any(|(name, field_def)| {
-                            field_def.explicit
-                                && name.strip_prefix(root).is_some_and(|rest| {
-                                    rest.is_empty() || rest.starts_with(['.', '['])
-                                })
-                        })
-                    });
-                    if !explicitly_defined {
+                    let admitted = self
+                        .fields
+                        .get(table)
+                        .is_some_and(|by_name| admits_write(field, by_name));
+                    if !admitted {
                         let range = range_for_name(&fact.field_refs, field, fact.location.range);
                         diagnostics.push(self.unknown_field_diagnostic(table, field, range));
                     }
@@ -2246,6 +2234,46 @@ fn is_plural_variant(left: &str, right: &str) -> bool {
     let left = left.to_ascii_lowercase();
     let right = right.to_ascii_lowercase();
     is_plural_of(&left, &right) || is_plural_of(&right, &left)
+}
+
+/// Whether a closed-schema table with these fields admits a write to `path`,
+/// judged as SurrealDB's undefined-field check judges it: by the deepest
+/// prefix of the path that an explicit `DEFINE FIELD` names or lies below.
+///
+/// A prefix only on the way to a defined field (`a` of a defined `a.b`)
+/// admits any key. A defined one refuses a key it does not define only as a
+/// plain `object` or `option<object>` without `FLEXIBLE`: below `any`, a
+/// literal or an unread type, and past an index, `*` or flatten part, the
+/// engine is left to judge. A path the schema does not reach is refused.
+fn admits_write(path: &str, by_name: &HashMap<String, FieldDef>) -> bool {
+    let keys_only = path
+        .split('.')
+        .all(|key| !key.is_empty() && !key.contains(['[', '*', '…']));
+    let mut prefix = path;
+    loop {
+        if let Some(field) = by_name.get(prefix).filter(|field| field.explicit) {
+            let kind = match &field.type_expr {
+                Some(TypeExpr::Option(inner)) => Some(inner.as_ref()),
+                kind => kind.as_ref(),
+            };
+            let closed = !field.flexible
+                && matches!(kind, Some(TypeExpr::Scalar(name)) if name.eq_ignore_ascii_case("object"));
+            return prefix == path || !keys_only || !closed;
+        }
+        let on_the_way = by_name.iter().any(|(name, field)| {
+            field.explicit
+                && name
+                    .strip_prefix(prefix)
+                    .is_some_and(|rest| rest.starts_with(['.', '[']))
+        });
+        if on_the_way {
+            return true;
+        }
+        match prefix.rfind(['.', '[', '…']) {
+            Some(at) => prefix = &prefix[..at],
+            None => return false,
+        }
+    }
 }
 
 /// Tight token range for `name`, falling back to the statement range
@@ -3842,6 +3870,7 @@ mod tests {
             type_expr: Some(crate::semantic::type_expr::TypeExpr::Scalar(
                 "string".to_string(),
             )),
+            flexible: false,
             comment: None,
             permissions: Vec::new(),
             origin: SymbolOrigin::Local,
@@ -3855,6 +3884,7 @@ mod tests {
             type_expr: Some(crate::semantic::type_expr::TypeExpr::Scalar(
                 "string".to_string(),
             )),
+            flexible: false,
             comment: None,
             permissions: Vec::new(),
             origin: SymbolOrigin::Local,
@@ -3952,6 +3982,7 @@ mod tests {
                 type_expr: Some(crate::semantic::type_expr::TypeExpr::Scalar(
                     "string".to_string(),
                 )),
+                flexible: false,
                 comment: None,
                 permissions: Vec::new(),
                 origin: SymbolOrigin::Local,
@@ -3996,6 +4027,7 @@ mod tests {
             table: "person".to_string(),
             name: "email".to_string(),
             type_expr: None,
+            flexible: false,
             comment: None,
             permissions: Vec::new(),
             origin: SymbolOrigin::Local,

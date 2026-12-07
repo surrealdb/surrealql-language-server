@@ -34,8 +34,9 @@ inconsistencies (#23). For this server that means:
   `unknown-field` check that wanted a `DEFINE FIELD` for all of it, so on a
   SCHEMAFULL table it flagged writes SurrealDB 3.3.5 accepts: keys below an
   `any`, `FLEXIBLE` or literal-typed field, and array elements such as
-  `tags[0]`. The check now judges a nested target by its root field. Guard
-  tests: `tests/lsp.rs` (the *Nested `SET` targets* section).
+  `tags[0]`. The check now judges a nested target by the nearest field
+  defined on its path. Guard tests: `tests/lsp.rs` (the *Nested `SET`
+  targets* section).
 
 No node the analysis reads was renamed, so `node_kind.rs` needed no change.
 One analyzer test fed `PERMISSIONS FOR select FULL, create WHERE …`, which

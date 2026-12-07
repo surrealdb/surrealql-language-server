@@ -82,6 +82,10 @@ pub struct FieldDef {
     pub table: String,
     pub name: String,
     pub type_expr: Option<TypeExpr>,
+    /// `TYPE object FLEXIBLE` (2.x: `FLEXIBLE TYPE object`): the object admits
+    /// keys no `DEFINE FIELD` names.
+    #[serde(default)]
+    pub flexible: bool,
     pub comment: Option<String>,
     pub permissions: Vec<PermissionRule>,
     pub origin: SymbolOrigin,
