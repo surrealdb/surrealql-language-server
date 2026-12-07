@@ -33,6 +33,17 @@ pub enum QueryAction {
     Execute,
 }
 
+impl QueryAction {
+    /// The actions a table's `PERMISSIONS` can name. An action with no rule is
+    /// `NONE` in the engine.
+    pub const TABLE: &'static [Self] = &[Self::Select, Self::Create, Self::Update, Self::Delete];
+    /// The actions a field's `PERMISSIONS` can name. The engine rejects `FOR
+    /// delete` on a field, and an action with no rule is `FULL`.
+    pub const FIELD: &'static [Self] = &[Self::Select, Self::Create, Self::Update];
+    /// The action a function's `PERMISSIONS` covers.
+    pub const FUNCTION: &'static [Self] = &[Self::Execute];
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct InferenceFact {
     pub confidence: f32,
@@ -54,6 +65,16 @@ pub struct PermissionRule {
     pub raw: String,
     pub origin: SymbolOrigin,
     pub location: Option<Location>,
+}
+
+/// `ALTER TABLE t PERMISSIONS …` or `ALTER FIELD f ON t PERMISSIONS …`. As in
+/// the engine, its rules replace the defined table's or field's whole set.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PermissionAlter {
+    pub table: String,
+    /// `None` for `ALTER TABLE`.
+    pub field: Option<String>,
+    pub permissions: Vec<PermissionRule>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -281,6 +302,10 @@ pub struct DocumentAnalysis {
     pub params: Vec<ParamDef>,
     pub accesses: Vec<AccessDef>,
     pub analyzers: Vec<AnalyzerDef>,
+    /// Every `ALTER TABLE/FIELD … PERMISSIONS` in this document that no later
+    /// `DEFINE` here replaces, in source order. The merged model applies them
+    /// after every `DEFINE`.
+    pub permission_alters: Vec<PermissionAlter>,
     pub query_facts: Vec<QueryFact>,
     /// Every `RELATE a->edge->b` this document writes, in source order.
     pub edge_observations: Vec<EdgeObservation>,

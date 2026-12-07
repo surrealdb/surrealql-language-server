@@ -523,6 +523,13 @@ fn stays_silent_for_every_type_the_engine_accepts() {
 }
 
 #[test]
+fn stays_silent_for_an_enum_of_string_values() {
+    // The loop above writes a bare `enum`, which SurrealDB 4.0 rejects
+    // (`enum_kind` expects `<`). This is the form the engine accepts.
+    assert!(unknown_type_messages("LET $a: enum<'x'> = 'x';").is_empty());
+}
+
+#[test]
 fn stays_silent_for_an_upper_case_spelling() {
     // The engine lexes type names through `UniCase`, so `INT` parses.
     for source in [
@@ -546,6 +553,7 @@ fn stays_silent_for_a_table_bucket_or_geometry_argument() {
     for source in [
         "LET $a: record<person> = 2;",
         "LET $b: table<person> = 2;",
+        "LET $b2: tb<person> = 2;",
         "LET $c: file<bucket> = 2;",
         "LET $d: geometry<multipoint> = 2;",
         "LET $e: option<array<record<person>>> = 2;",
@@ -799,6 +807,7 @@ fn hover_for_js_function_shows_javascript_badge() {
         params: Vec::new(),
         accesses: Vec::new(),
         analyzers: Vec::new(),
+        permission_alters: Vec::new(),
         query_facts: Vec::new(),
         references: Vec::new(),
         syntax_diagnostics: Vec::new(),
@@ -858,6 +867,7 @@ fn hover_for_surql_function_with_return_type_shows_arrow() {
         params: Vec::new(),
         accesses: Vec::new(),
         analyzers: Vec::new(),
+        permission_alters: Vec::new(),
         query_facts: Vec::new(),
         references: Vec::new(),
         syntax_diagnostics: Vec::new(),
@@ -896,10 +906,11 @@ fn hover_for_table_shows_schema_and_permissions() {
                 name: "account".to_string(),
                 schema_mode: Some("schemafull".to_string()),
                 comment: Some("User accounts".to_string()),
+                // Every table action: one left out is `NONE`, so not public.
                 permissions: vec![PermissionRule {
-                    actions: vec![QueryAction::Select],
+                    actions: QueryAction::TABLE.to_vec(),
                     mode: PermissionMode::Full,
-                    raw: "PERMISSIONS FOR select FULL".to_string(),
+                    raw: "PERMISSIONS FULL".to_string(),
                     origin: SymbolOrigin::Local,
                     location: None,
                 }],
@@ -915,6 +926,7 @@ fn hover_for_table_shows_schema_and_permissions() {
             params: Vec::new(),
             accesses: Vec::new(),
             analyzers: Vec::new(),
+            permission_alters: Vec::new(),
             query_facts: Vec::new(),
             references: Vec::new(),
             syntax_diagnostics: Vec::new(),
@@ -947,6 +959,22 @@ fn hover_for_builtin_function_includes_docs_link() {
         .hover_markdown_for_token("string::lowercase", None)
         .expect("hover");
     assert!(hover.contains("SurrealDB reference") || hover.contains("surrealdb.com"));
+}
+
+#[test]
+fn hover_and_completion_know_the_functions_surrealdb_4_added() {
+    let model = MergedSemanticModel::default();
+    for name in ["type::i32", "time::trunc"] {
+        assert!(
+            model.hover_markdown_for_token(name, None).is_some(),
+            "no hover for {name}"
+        );
+        let items = model.completion_items(name, false, None, None, None);
+        assert!(
+            items.iter().any(|item| item.label == name),
+            "no completion for {name}"
+        );
+    }
 }
 
 #[test]
@@ -992,6 +1020,7 @@ fn completion_includes_user_js_function() {
             params: Vec::new(),
             accesses: Vec::new(),
             analyzers: Vec::new(),
+            permission_alters: Vec::new(),
             query_facts: Vec::new(),
             references: Vec::new(),
             syntax_diagnostics: Vec::new(),
@@ -1104,6 +1133,7 @@ fn no_diagnostics_for_allowed_permission() {
         params: Vec::new(),
         accesses: Vec::new(),
         analyzers: Vec::new(),
+        permission_alters: Vec::new(),
         query_facts: vec![QueryFact {
             action: QueryAction::Select,
             target_tables: vec!["thing".to_string()],
@@ -1160,6 +1190,7 @@ fn error_diagnostic_for_denied_permission() {
         params: Vec::new(),
         accesses: Vec::new(),
         analyzers: Vec::new(),
+        permission_alters: Vec::new(),
         query_facts: vec![QueryFact {
             action: QueryAction::Create,
             target_tables: vec!["secret".to_string()],
@@ -1174,7 +1205,16 @@ fn error_diagnostic_for_denied_permission() {
         syntax_diagnostics: Vec::new(),
         document_symbols: Vec::new(),
     };
-    let diagnostics = model.semantic_diagnostics(&analysis, &ServerSettings::default());
+    // `NONE` denies only a configured context, not the built-in `viewer`.
+    let settings = ServerSettings {
+        auth_contexts: vec![AuthContext {
+            name: "member".to_string(),
+            ..AuthContext::default()
+        }],
+        active_auth_context: Some("member".to_string()),
+        ..ServerSettings::default()
+    };
+    let diagnostics = model.semantic_diagnostics(&analysis, &settings);
     assert_eq!(diagnostics.len(), 1);
     assert_eq!(
         diagnostics[0].severity,
@@ -1204,6 +1244,7 @@ fn warning_for_unknown_table_in_query() {
         params: Vec::new(),
         accesses: Vec::new(),
         analyzers: Vec::new(),
+        permission_alters: Vec::new(),
         query_facts: vec![QueryFact {
             action: QueryAction::Select,
             target_tables: vec!["totally_unknown_table".to_string()],
@@ -1295,6 +1336,7 @@ fn role_based_permission_allowed_for_matching_context() {
         params: Vec::new(),
         accesses: Vec::new(),
         analyzers: Vec::new(),
+        permission_alters: Vec::new(),
         query_facts: vec![QueryFact {
             action: QueryAction::Select,
             target_tables: vec!["orders".to_string()],
@@ -1475,6 +1517,7 @@ fn local_function_overrides_remote() {
         params: Vec::new(),
         accesses: Vec::new(),
         analyzers: Vec::new(),
+        permission_alters: Vec::new(),
         query_facts: Vec::new(),
         references: Vec::new(),
         syntax_diagnostics: Vec::new(),
@@ -1508,6 +1551,7 @@ fn local_function_overrides_remote() {
         params: Vec::new(),
         accesses: Vec::new(),
         analyzers: Vec::new(),
+        permission_alters: Vec::new(),
         query_facts: Vec::new(),
         references: Vec::new(),
         syntax_diagnostics: Vec::new(),
@@ -1596,6 +1640,7 @@ fn workspace_symbols_search_covers_tables_fields_functions() {
             params: Vec::new(),
             accesses: Vec::new(),
             analyzers: Vec::new(),
+            permission_alters: Vec::new(),
             query_facts: Vec::new(),
             references: Vec::new(),
             syntax_diagnostics: Vec::new(),
@@ -1644,13 +1689,14 @@ fn code_action_suggests_add_permissions_for_table_without_rules() {
         params: Vec::new(),
         accesses: Vec::new(),
         analyzers: Vec::new(),
+        permission_alters: Vec::new(),
         query_facts: Vec::new(),
         references: Vec::new(),
         syntax_diagnostics: Vec::new(),
         document_symbols: Vec::new(),
     };
     let model = MergedSemanticModel::default();
-    let actions = model.code_actions(&u, &analysis, &[]);
+    let actions = model.code_actions(&u, &analysis, Range::default(), &[]);
     assert!(
         actions.iter().any(|a| {
             if let tower_lsp_server::ls_types::CodeActionOrCommand::CodeAction(ca) = a {
@@ -1661,6 +1707,217 @@ fn code_action_suggests_add_permissions_for_table_without_rules() {
         }),
         "should suggest adding PERMISSIONS clause to widget"
     );
+}
+
+/// Every line of a document, as a code action request range.
+fn whole_document() -> Range {
+    Range::new(Position::new(0, 0), Position::new(u32::MAX, 0))
+}
+
+/// The "Add PERMISSIONS clause" action the model offers for `table` in
+/// `source` when the client asks about `range`, if any.
+fn add_permissions_action(
+    source: &str,
+    table: &str,
+    range: Range,
+) -> Option<tower_lsp_server::ls_types::CodeAction> {
+    use tower_lsp_server::ls_types::CodeActionOrCommand;
+
+    let u = uri("schema.surql");
+    let analysis = analyze_document(u.clone(), source, SymbolOrigin::Local).expect("analysis");
+    let title = format!("Add PERMISSIONS clause to table `{table}`");
+    MergedSemanticModel::default()
+        .code_actions(&u, &analysis, range, &[])
+        .into_iter()
+        .find_map(|action| match action {
+            CodeActionOrCommand::CodeAction(action) if action.title == title => Some(action),
+            _ => None,
+        })
+}
+
+/// Applies the "Add PERMISSIONS clause" action for `table` to `source` and
+/// returns the edited text.
+fn apply_add_permissions_action(source: &str, table: &str) -> String {
+    use surrealql_language_server::semantic::text::position_to_offset;
+    use tower_lsp_server::ls_types::{DocumentChangeOperation, DocumentChanges, OneOf};
+
+    let action = add_permissions_action(source, table, whole_document())
+        .unwrap_or_else(|| panic!("no PERMISSIONS action for `{table}` in {source:?}"));
+    let Some(DocumentChanges::Operations(operations)) =
+        action.edit.and_then(|edit| edit.document_changes)
+    else {
+        panic!("the action must carry document changes");
+    };
+    let [DocumentChangeOperation::Edit(document_edit)] = operations.as_slice() else {
+        panic!("the action must carry exactly one text document edit");
+    };
+    let [OneOf::Left(edit)] = document_edit.edits.as_slice() else {
+        panic!("the action must carry exactly one text edit");
+    };
+    // The edit's positions are UTF-16; `position_to_offset` maps them to bytes.
+    let start = position_to_offset(source, edit.range.start);
+    let end = position_to_offset(source, edit.range.end);
+    format!("{}{}{}", &source[..start], edit.new_text, &source[end..])
+}
+
+#[test]
+fn add_permissions_code_action_produces_valid_surrealql() {
+    // A table with no PERMISSIONS clause is `PERMISSIONS NONE`, so the
+    // inserted clause must deny every action: applying it grants nothing.
+    const CLAUSE: &str =
+        " PERMISSIONS FOR select NONE, FOR create NONE, FOR update NONE, FOR delete NONE";
+    let cases = [
+        (
+            "DEFINE TABLE widget SCHEMAFULL;",
+            "widget",
+            format!("DEFINE TABLE widget SCHEMAFULL{CLAUSE};"),
+        ),
+        (
+            "DEFINE TABLE widget",
+            "widget",
+            format!("DEFINE TABLE widget{CLAUSE}"),
+        ),
+        (
+            "DEFINE TABLE widget SCHEMAFULL COMMENT 'parts';\nDEFINE TABLE gadget;\n",
+            "widget",
+            format!(
+                "DEFINE TABLE widget SCHEMAFULL COMMENT 'parts'{CLAUSE};\nDEFINE TABLE gadget;\n"
+            ),
+        ),
+        (
+            "DEFINE TABLE widget;\nDEFINE TABLE gadget TYPE RELATION IN widget OUT widget ;\n",
+            "gadget",
+            format!(
+                "DEFINE TABLE widget;\nDEFINE TABLE gadget TYPE RELATION IN widget OUT widget{CLAUSE} ;\n"
+            ),
+        ),
+        (
+            "DEFINE TABLE widget;\nDEFINE TABLE total AS SELECT count() FROM widget GROUP ALL;",
+            "total",
+            format!(
+                "DEFINE TABLE widget;\nDEFINE TABLE total AS SELECT count() FROM widget GROUP ALL{CLAUSE};"
+            ),
+        ),
+        // Multi-byte text before the insertion point: `é` and `✓` are one
+        // UTF-16 unit but several bytes, `𝄞` is a surrogate pair.
+        (
+            "DEFINE TABLE widget COMMENT 'café ✓ 𝄞';",
+            "widget",
+            format!("DEFINE TABLE widget COMMENT 'café ✓ 𝄞'{CLAUSE};"),
+        ),
+        // A comment between the statement and its `;` stays after the clause.
+        (
+            "DEFINE TABLE widget SCHEMAFULL -- shared\n;",
+            "widget",
+            format!("DEFINE TABLE widget SCHEMAFULL{CLAUSE} -- shared\n;"),
+        ),
+        (
+            "DEFINE TABLE widget SCHEMAFULL /* shared */;",
+            "widget",
+            format!("DEFINE TABLE widget SCHEMAFULL{CLAUSE} /* shared */;"),
+        ),
+        // A definition inside a block ends at the `}`, not at a `;`.
+        (
+            "IF true { DEFINE TABLE widget };",
+            "widget",
+            format!("IF true {{ DEFINE TABLE widget{CLAUSE} }};"),
+        ),
+    ];
+    for (source, table, expected) in cases {
+        let before =
+            analyze_document(uri("schema.surql"), source, SymbolOrigin::Local).expect("analysis");
+        assert!(
+            before.syntax_diagnostics.is_empty(),
+            "fixture must parse before the edit: {source:?}: {:?}",
+            before.syntax_diagnostics
+        );
+
+        let edited = apply_add_permissions_action(source, table);
+        assert_eq!(
+            edited, expected,
+            "the clause must land inside the statement, before its `;`"
+        );
+
+        let after =
+            analyze_document(uri("schema.surql"), &edited, SymbolOrigin::Local).expect("analysis");
+        assert!(
+            after.syntax_diagnostics.is_empty(),
+            "the edited document must parse: {edited:?}: {:?}",
+            after.syntax_diagnostics
+        );
+        assert!(
+            add_permissions_action(&edited, table, whole_document()).is_none(),
+            "the action must not be offered again once the clause is there: {edited:?}"
+        );
+    }
+}
+
+#[test]
+fn add_permissions_code_action_is_offered_only_for_the_table_under_the_cursor() {
+    let source = "DEFINE TABLE widget;\nDEFINE TABLE gadget;\nSELECT * FROM widget;\n";
+    let line = |line: u32, character: u32| {
+        Range::new(
+            Position::new(line, character),
+            Position::new(line, character),
+        )
+    };
+
+    // A cursor after the `;` is still on the statement's line.
+    assert!(add_permissions_action(source, "widget", line(0, 20)).is_some());
+    assert!(add_permissions_action(source, "gadget", line(0, 20)).is_none());
+    assert!(add_permissions_action(source, "gadget", line(1, 0)).is_some());
+    assert!(add_permissions_action(source, "widget", line(2, 5)).is_none());
+    assert!(add_permissions_action(source, "gadget", line(2, 5)).is_none());
+    // A selection across both definitions offers both.
+    let both = Range::new(Position::new(0, 0), Position::new(1, 0));
+    assert!(add_permissions_action(source, "widget", both).is_some());
+    assert!(add_permissions_action(source, "gadget", both).is_some());
+}
+
+#[test]
+fn add_permissions_code_action_skips_tables_that_have_a_clause() {
+    // SurrealDB accepts one PERMISSIONS clause per `DEFINE TABLE`, so a
+    // second one would not parse.
+    for source in [
+        "DEFINE TABLE widget PERMISSIONS NONE;",
+        "DEFINE TABLE widget PERMISSIONS FULL;",
+        "DEFINE TABLE widget PERMISSIONS FOR select FULL;",
+        "DEFINE TABLE widget PERMISSIONS FOR select WHERE $auth.id = owner;",
+        "DEFINE TABLE widget PERMISSIONS FOR select, update FULL, FOR create, delete NONE;",
+    ] {
+        assert!(
+            add_permissions_action(source, "widget", whole_document()).is_none(),
+            "no PERMISSIONS action for a table that has a clause: {source:?}"
+        );
+    }
+}
+
+/// A table that an `ALTER … PERMISSIONS` gives rules is offered no "Add
+/// PERMISSIONS clause" action.
+#[test]
+fn code_action_skips_a_table_an_alter_gives_rules() {
+    let offers = |text: &str| {
+        let u = uri("schema.surql");
+        let analysis = analyze_document(u.clone(), text, SymbolOrigin::Local).expect("analysis");
+        let model = MergedSemanticModel::build(
+            &workspace_from(vec![analysis.clone()]),
+            &Default::default(),
+        );
+        model
+            .code_actions(&u, &analysis, whole_document(), &[])
+            .iter()
+            .any(|action| {
+                matches!(
+                    action,
+                    tower_lsp_server::ls_types::CodeActionOrCommand::CodeAction(ca)
+                        if ca.title.starts_with("Add PERMISSIONS clause")
+                )
+            })
+    };
+    assert!(offers("DEFINE TABLE widget;\n"));
+    assert!(!offers(
+        "DEFINE TABLE widget;\nALTER TABLE widget PERMISSIONS FULL;\n"
+    ));
 }
 
 #[test]
@@ -2498,32 +2755,6 @@ fn a_zero_argument_builtin_still_rejects_arguments() {
 }
 
 #[test]
-fn a_name_that_parses_but_cannot_be_called_is_reported() {
-    // Nine names sit in the parser's table with no implementation behind them,
-    // so the query parses and then fails at run time.
-    let diagnostics = diagnostics_for("RETURN duration::set_day(1d, 3);");
-    let codes = codes_of(&diagnostics);
-    assert!(
-        codes.contains(&"not-callable".to_string()),
-        "got {:?}",
-        messages_of(&diagnostics)
-    );
-    // A warning, not an error: the claim rests on reading the engine's dispatch
-    // tables rather than on the language definition.
-    assert!(
-        diagnostics
-            .iter()
-            .filter(|d| matches!(
-                &d.code,
-                Some(tower_lsp_server::ls_types::NumberOrString::String(code))
-                    if code == "not-callable"
-            ))
-            .all(|d| d.severity == Some(tower_lsp_server::ls_types::DiagnosticSeverity::WARNING)),
-        "not-callable must be a warning"
-    );
-}
-
-#[test]
 fn a_callable_function_is_never_reported_as_not_callable() {
     for source in [
         "RETURN time::day(d'2024-01-01T00:00:00Z');",
@@ -2668,12 +2899,10 @@ fn an_empty_where_is_a_parse_error() {
 
 #[test]
 fn a_function_whose_signature_was_not_read_is_never_flagged() {
-    // The nine names the parser accepts and no dispatch arm implements. Their
-    // signatures are unknown, so any count must stay silent.
-    for source in [
-        "RETURN duration::set_day(1d, 3);",
-        "RETURN object::matches({}, {});",
-    ] {
+    // `rand::float` takes zero or two arguments, an arity the catalogue cannot
+    // represent, and `api::timeout` has runtime-supplied leading arguments.
+    // Their signatures are unknown, so any count must stay silent.
+    for source in ["RETURN rand::float(1, 10);", "RETURN api::timeout(30s);"] {
         let codes = codes_of(&diagnostics_for(source));
         assert!(
             !codes.contains(&"argument-count".to_string()),
@@ -3099,7 +3328,7 @@ fn argument_types_are_checked_across_namespaces_the_curated_table_never_had() {
     for (source, function) in [
         ("RETURN math::clamp('a', 1, 10);", "math::clamp"),
         ("RETURN array::at('nope', 0);", "array::at"),
-        ("RETURN time::day(true);", "time::day"),
+        ("RETURN time::from_secs(true);", "time::from_secs"),
         ("RETURN duration::days(true);", "duration::days"),
         ("RETURN object::keys(42);", "object::keys"),
     ] {

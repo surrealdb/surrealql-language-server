@@ -2435,6 +2435,65 @@ async fn hovering_the_table_still_reports_the_table() {
     assert!(!hover.contains("FIELD"), "got {hover}");
 }
 
+/// A table is `public` only when `FULL` covers every action, because an action
+/// with no rule is `NONE`. On a field, an action with no rule is `FULL`.
+#[tokio::test]
+async fn the_permission_posture_reads_the_parsed_clause() {
+    let (core, _, _) = core_with(Default::default(), Default::default());
+    open(
+        &core,
+        "a.surql",
+        "DEFINE TABLE open PERMISSIONS FULL;\n\
+         DEFINE TABLE reads PERMISSIONS FOR select FULL;\n\
+         DEFINE FIELD name ON reads PERMISSIONS FOR select FULL;\n\
+         SELECT name FROM reads;\n\
+         SELECT * FROM open;\n",
+    )
+    .await;
+
+    // `open` spans 14..18 on line 4; `reads` 17..22 and `name` 7..11 on line 3.
+    for (line, character, expected) in [
+        (4, 15, "Permissions: public"),
+        (3, 19, "Permissions: gated"),
+        (3, 8, "Permissions: public"),
+    ] {
+        let hover = hover_text(&core, "a.surql", line, character).await;
+        assert!(hover.contains(expected), "{line}:{character} got {hover}");
+    }
+}
+
+/// An `ALTER … PERMISSIONS` in another document replaces the rules that the
+/// table and field hovers report. Unlike `DEFINE FIELD`, an `ALTER FIELD`
+/// makes the actions it leaves out `NONE`, so the field turns `gated`.
+#[tokio::test]
+async fn an_alter_in_another_document_changes_the_posture() {
+    let (core, _, _) = core_with(Default::default(), Default::default());
+    open(
+        &core,
+        "schema.surql",
+        "DEFINE TABLE t PERMISSIONS FULL;\nDEFINE FIELD name ON t PERMISSIONS FULL;\n",
+    )
+    .await;
+    open(&core, "a.surql", "SELECT name FROM t;\n").await;
+    // `name` spans 7..11 and `t` 17..18.
+    for character in [8, 17] {
+        let hover = hover_text(&core, "a.surql", 0, character).await;
+        assert!(hover.contains("Permissions: public"), "got {hover}");
+    }
+
+    open(
+        &core,
+        "alter.surql",
+        "ALTER TABLE t PERMISSIONS FOR select FULL;\n\
+         ALTER FIELD name ON t PERMISSIONS FOR select FULL;\n",
+    )
+    .await;
+    for character in [8, 17] {
+        let hover = hover_text(&core, "a.surql", 0, character).await;
+        assert!(hover.contains("Permissions: gated"), "got {hover}");
+    }
+}
+
 /// A name that is no column of the statement's table still resolves the way it
 /// always did, rather than being claimed as a column.
 #[tokio::test]
