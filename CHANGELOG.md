@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Fixed
+
+- **`unknown-type` reported type names SurrealDB 4.0 accepts.** `DEFINE
+  FIELD c ON t TYPE i8` and `… TYPE f16` failed `check` with exit 1. The
+  sized number types (`i8` … `u64`, `f16` … `f64`), `bigdecimal`, `date`,
+  `time`, `timestamp`, `interval`, `enum` and the `tb` alias of `table` are
+  now known. A name SurrealDB does not have, such as `int32`, is still
+  reported. An `enum` with two or more values (`enum<'a', 'b'>`) is still a
+  `parse` error: the pinned grammar does not parse it yet.
+  ([#65](https://github.com/surrealdb/surrealql-language-server/issues/65))
 ### Changed
 
 - **The builtin catalogue now comes from SurrealDB v4.0.1** (`1126de404`),
@@ -18,6 +28,53 @@
   `fnc/`. It no longer reads a 3.x checkout.
 
 ### Fixed
+
+- **Table and field `PERMISSIONS` clauses were ignored** (#67). `DEFINE
+  TABLE user SCHEMAFULL PERMISSIONS FULL; CREATE user …` reported
+  `permission-unknown` ("No explicit permission rule found"), and so did
+  `PERMISSIONS FOR select, create, update, delete FULL`. The analyzer read
+  the clause in the shape of an older grammar, so it found no actions and no
+  `FULL` or `NONE`. A SCHEMALESS table showed no warning only because the
+  default `analysis.schemalessDiagnostics` hides `permission-unknown` there.
+  Now the table's rules decide a write, as in the engine:
+  - `FULL` allows it. When two groups name one action, the last one wins.
+    When a `DEFINE FIELD` or `DEFINE FUNCTION` has two `PERMISSIONS` clauses,
+    the last one replaces the first, and so does a `DEFINE TABLE` on
+    SurrealDB 3.x. SurrealDB 4.0 refuses a `DEFINE TABLE` with two.
+  - `NONE` and a `$auth.roles` rule give `permission-denied` or nothing for
+    an auth context you set in `authContexts`. Without one, they give
+    `permission-unknown`: the built-in `viewer` context does not say whether
+    a record user or a root, namespace or database user runs the query, and
+    those bypass table permissions.
+  - Any other `WHERE` rule stays `permission-unknown`.
+  - A field's rule takes no part. The engine keeps a denied field's old
+    value and lets the write through.
+- **A `DEFINE FIELD`'s `PERMISSIONS FOR delete` passed `check`.** SurrealDB
+  refuses to parse it ("Can't define permission DELETE for fields"). It is
+  now a `parse` error. An `ALTER FIELD` with `FOR delete` stays valid, as in
+  the engine.
+- **An unfinished `PERMISSIONS FOR create` read as `NONE`.** The analyzer
+  took tree-sitter's MISSING placeholder for the keyword.
+- **The hover's `Permissions:` line.** A table is `public` when `FULL`
+  covers every action, and `gated` when one action is left out, because that
+  action is `NONE`. `PERMISSIONS FULL` showed `gated`.
+- **`ALTER TABLE … PERMISSIONS` and `ALTER FIELD … PERMISSIONS` were
+  ignored.** `DEFINE TABLE t; ALTER TABLE t PERMISSIONS FULL; CREATE t;` still
+  reported `permission-unknown`. An `ALTER` now replaces the defined table's or
+  field's whole rule set, as in the engine, in the same file or in another
+  workspace file:
+  - An `ALTER FIELD` makes the field actions it leaves out `NONE`, which a
+    `DEFINE FIELD` does not.
+  - When one `ALTER` has two `PERMISSIONS` clauses, the last one counts.
+  - An `ALTER` of a table or field that no `DEFINE` creates changes nothing.
+  - A later `DEFINE` of the same table or field in the same file wins over the
+    `ALTER`.
+  - Across files, an `ALTER` applies after every `DEFINE`. When two files
+    alter one table, the later path wins.
+  - The "Add PERMISSIONS clause" code action is not offered for a table that
+    an `ALTER` gives rules.
+
+  The other `ALTER` clauses are still not read.
 
 - **The "Add PERMISSIONS clause to table" code action wrote a clause that
   does not parse, and that opened the table to reads.** It inserted
@@ -36,6 +93,9 @@
 
 ### Compatibility
 
+- `check` exits 1 for a write that a `NONE` or `$auth.roles` table rule
+  denies to an auth context set in `authContexts`. That write gave a
+  `permission-unknown` warning before.
 - Rust API, breaking: `MergedSemanticModel::code_actions` takes the request
   `range` after `analysis`.
 

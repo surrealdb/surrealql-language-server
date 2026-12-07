@@ -523,6 +523,13 @@ fn stays_silent_for_every_type_the_engine_accepts() {
 }
 
 #[test]
+fn stays_silent_for_an_enum_of_string_values() {
+    // The loop above writes a bare `enum`, which SurrealDB 4.0 rejects
+    // (`enum_kind` expects `<`). This is the form the engine accepts.
+    assert!(unknown_type_messages("LET $a: enum<'x'> = 'x';").is_empty());
+}
+
+#[test]
 fn stays_silent_for_an_upper_case_spelling() {
     // The engine lexes type names through `UniCase`, so `INT` parses.
     for source in [
@@ -546,6 +553,7 @@ fn stays_silent_for_a_table_bucket_or_geometry_argument() {
     for source in [
         "LET $a: record<person> = 2;",
         "LET $b: table<person> = 2;",
+        "LET $b2: tb<person> = 2;",
         "LET $c: file<bucket> = 2;",
         "LET $d: geometry<multipoint> = 2;",
         "LET $e: option<array<record<person>>> = 2;",
@@ -799,6 +807,7 @@ fn hover_for_js_function_shows_javascript_badge() {
         params: Vec::new(),
         accesses: Vec::new(),
         analyzers: Vec::new(),
+        permission_alters: Vec::new(),
         query_facts: Vec::new(),
         references: Vec::new(),
         syntax_diagnostics: Vec::new(),
@@ -858,6 +867,7 @@ fn hover_for_surql_function_with_return_type_shows_arrow() {
         params: Vec::new(),
         accesses: Vec::new(),
         analyzers: Vec::new(),
+        permission_alters: Vec::new(),
         query_facts: Vec::new(),
         references: Vec::new(),
         syntax_diagnostics: Vec::new(),
@@ -896,10 +906,11 @@ fn hover_for_table_shows_schema_and_permissions() {
                 name: "account".to_string(),
                 schema_mode: Some("schemafull".to_string()),
                 comment: Some("User accounts".to_string()),
+                // Every table action: one left out is `NONE`, so not public.
                 permissions: vec![PermissionRule {
-                    actions: vec![QueryAction::Select],
+                    actions: QueryAction::TABLE.to_vec(),
                     mode: PermissionMode::Full,
-                    raw: "PERMISSIONS FOR select FULL".to_string(),
+                    raw: "PERMISSIONS FULL".to_string(),
                     origin: SymbolOrigin::Local,
                     location: None,
                 }],
@@ -915,6 +926,7 @@ fn hover_for_table_shows_schema_and_permissions() {
             params: Vec::new(),
             accesses: Vec::new(),
             analyzers: Vec::new(),
+            permission_alters: Vec::new(),
             query_facts: Vec::new(),
             references: Vec::new(),
             syntax_diagnostics: Vec::new(),
@@ -1008,6 +1020,7 @@ fn completion_includes_user_js_function() {
             params: Vec::new(),
             accesses: Vec::new(),
             analyzers: Vec::new(),
+            permission_alters: Vec::new(),
             query_facts: Vec::new(),
             references: Vec::new(),
             syntax_diagnostics: Vec::new(),
@@ -1120,6 +1133,7 @@ fn no_diagnostics_for_allowed_permission() {
         params: Vec::new(),
         accesses: Vec::new(),
         analyzers: Vec::new(),
+        permission_alters: Vec::new(),
         query_facts: vec![QueryFact {
             action: QueryAction::Select,
             target_tables: vec!["thing".to_string()],
@@ -1176,6 +1190,7 @@ fn error_diagnostic_for_denied_permission() {
         params: Vec::new(),
         accesses: Vec::new(),
         analyzers: Vec::new(),
+        permission_alters: Vec::new(),
         query_facts: vec![QueryFact {
             action: QueryAction::Create,
             target_tables: vec!["secret".to_string()],
@@ -1190,7 +1205,16 @@ fn error_diagnostic_for_denied_permission() {
         syntax_diagnostics: Vec::new(),
         document_symbols: Vec::new(),
     };
-    let diagnostics = model.semantic_diagnostics(&analysis, &ServerSettings::default());
+    // `NONE` denies only a configured context, not the built-in `viewer`.
+    let settings = ServerSettings {
+        auth_contexts: vec![AuthContext {
+            name: "member".to_string(),
+            ..AuthContext::default()
+        }],
+        active_auth_context: Some("member".to_string()),
+        ..ServerSettings::default()
+    };
+    let diagnostics = model.semantic_diagnostics(&analysis, &settings);
     assert_eq!(diagnostics.len(), 1);
     assert_eq!(
         diagnostics[0].severity,
@@ -1220,6 +1244,7 @@ fn warning_for_unknown_table_in_query() {
         params: Vec::new(),
         accesses: Vec::new(),
         analyzers: Vec::new(),
+        permission_alters: Vec::new(),
         query_facts: vec![QueryFact {
             action: QueryAction::Select,
             target_tables: vec!["totally_unknown_table".to_string()],
@@ -1311,6 +1336,7 @@ fn role_based_permission_allowed_for_matching_context() {
         params: Vec::new(),
         accesses: Vec::new(),
         analyzers: Vec::new(),
+        permission_alters: Vec::new(),
         query_facts: vec![QueryFact {
             action: QueryAction::Select,
             target_tables: vec!["orders".to_string()],
@@ -1491,6 +1517,7 @@ fn local_function_overrides_remote() {
         params: Vec::new(),
         accesses: Vec::new(),
         analyzers: Vec::new(),
+        permission_alters: Vec::new(),
         query_facts: Vec::new(),
         references: Vec::new(),
         syntax_diagnostics: Vec::new(),
@@ -1524,6 +1551,7 @@ fn local_function_overrides_remote() {
         params: Vec::new(),
         accesses: Vec::new(),
         analyzers: Vec::new(),
+        permission_alters: Vec::new(),
         query_facts: Vec::new(),
         references: Vec::new(),
         syntax_diagnostics: Vec::new(),
@@ -1612,6 +1640,7 @@ fn workspace_symbols_search_covers_tables_fields_functions() {
             params: Vec::new(),
             accesses: Vec::new(),
             analyzers: Vec::new(),
+            permission_alters: Vec::new(),
             query_facts: Vec::new(),
             references: Vec::new(),
             syntax_diagnostics: Vec::new(),
@@ -1660,6 +1689,7 @@ fn code_action_suggests_add_permissions_for_table_without_rules() {
         params: Vec::new(),
         accesses: Vec::new(),
         analyzers: Vec::new(),
+        permission_alters: Vec::new(),
         query_facts: Vec::new(),
         references: Vec::new(),
         syntax_diagnostics: Vec::new(),
@@ -1860,6 +1890,34 @@ fn add_permissions_code_action_skips_tables_that_have_a_clause() {
             "no PERMISSIONS action for a table that has a clause: {source:?}"
         );
     }
+}
+
+/// A table that an `ALTER … PERMISSIONS` gives rules is offered no "Add
+/// PERMISSIONS clause" action.
+#[test]
+fn code_action_skips_a_table_an_alter_gives_rules() {
+    let offers = |text: &str| {
+        let u = uri("schema.surql");
+        let analysis = analyze_document(u.clone(), text, SymbolOrigin::Local).expect("analysis");
+        let model = MergedSemanticModel::build(
+            &workspace_from(vec![analysis.clone()]),
+            &Default::default(),
+        );
+        model
+            .code_actions(&u, &analysis, whole_document(), &[])
+            .iter()
+            .any(|action| {
+                matches!(
+                    action,
+                    tower_lsp_server::ls_types::CodeActionOrCommand::CodeAction(ca)
+                        if ca.title.starts_with("Add PERMISSIONS clause")
+                )
+            })
+    };
+    assert!(offers("DEFINE TABLE widget;\n"));
+    assert!(!offers(
+        "DEFINE TABLE widget;\nALTER TABLE widget PERMISSIONS FULL;\n"
+    ));
 }
 
 #[test]
