@@ -7082,3 +7082,30 @@ fn a_block_if_as_an_object_value_parses() {
         messages_of(&diagnostics)
     );
 }
+
+// ---------------------------------------------------------------------------
+// Grammar pin `329dcec` — a comma between permission groups
+// ---------------------------------------------------------------------------
+//
+// `INFO FOR DB` prints a comma between permission groups (#53). At `cb2e6b5`
+// the groups parsed only without one. SurrealDB 3.3.5 and 4.0.1 reject a group
+// that drops its `FOR` after the comma, so that stays a `parse` error.
+
+#[test]
+fn a_comma_between_permission_groups_parses() {
+    let source = "DEFINE TABLE user SCHEMAFULL
+    PERMISSIONS
+        FOR select, update WHERE id = $auth,
+        FOR create, delete NONE;";
+    let diagnostics = diagnostics_for(source);
+    assert!(
+        diagnostics.is_empty(),
+        "got {:?}",
+        messages_of(&diagnostics)
+    );
+
+    let codes = codes_of(&diagnostics_for(
+        "DEFINE TABLE user PERMISSIONS FOR select FULL, create WHERE id = $auth;",
+    ));
+    assert_eq!(codes, ["parse"]);
+}
