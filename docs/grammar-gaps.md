@@ -25,6 +25,17 @@ inconsistencies (#23). For this server that means:
   `OFFERS_THE_GRAMMAR_CANNOT_PARSE` in
   [`src/core/statement_shape.rs`](../src/core/statement_shape.rs); the two
   `GRAPHQL_*` words remain.
+- **A nested `SET` target.** `UPDATE $r SET dragon.name = "Fatalis"` and
+  `CREATE person SET name.first = 'John'` reported ``Invalid SurrealQL syntax
+  near `.name`.`` at `cb2e6b5`
+  ([#56](https://github.com/surrealdb/surrealql-language-server/issues/56)).
+  `SET name.first = …` is now `FieldAssignment(Idiom(Ident, Ident), …)`, and
+  `SET age = 29` keeps its bare `Ident`. Read whole, the path met an
+  `unknown-field` check that wanted a `DEFINE FIELD` for all of it, so on a
+  SCHEMAFULL table it flagged writes SurrealDB 3.3.5 accepts: keys below an
+  `any`, `FLEXIBLE` or literal-typed field, and array elements such as
+  `tags[0]`. The check now judges a nested target by its root field. Guard
+  tests: `tests/lsp.rs` (the *Nested `SET` targets* section).
 
 No node the analysis reads was renamed, so `node_kind.rs` needed no change.
 One analyzer test fed `PERMISSIONS FOR select FULL, create WHERE …`, which
@@ -162,9 +173,8 @@ of 91 files and regressed none.
   is valid SurrealQL (the second argument bounds the length), but the
   pinned grammar rejects it, so it too surfaces as a false `parse`
   error — at least in the `ParamDefinition` slot the tracked examples
-  use. Same tracker test as the union gap; like the nested `SET`
-  target below, the real fix is cross-repo in `surrealql-tree-sitter`,
-  after which the pin moves here.
+  use. Same tracker test as the union gap; the real fix is cross-repo in
+  `surrealql-tree-sitter`, after which the pin moves here.
 - **A union in a `ParamDefinition` does not parse.** `_safeType` is
   `choice($._singleType, seq('<', $._type, '>'))` and omits `UnionType`,
   so `LET $a: int | float = 2` and a closure or function parameter typed
@@ -179,28 +189,6 @@ of 91 files and regressed none.
 - **A signed decimal suffix does not parse.** `math::ceil(-102023.1dec)`
   leaves an `ERROR` in the argument list, which is why the call checks
   refuse to count arguments in a list that holds one.
-
-- **A `SET` target cannot be a nested field.** `FieldAssignment` is
-  `seq($.Ident, alias($._assignmentOp, $.Operator), choice($.IfElseStatement, $._value))`, so the
-  assigned-to side is a *single* identifier. `CREATE person SET
-  name.first = 'John'` therefore reports ``Invalid SurrealQL syntax near
-  `.first`.`` on valid SurrealQL — the `.first` becomes an `ERROR` sibling
-  inside the `FieldAssignment`. The engine accepts nested targets, and
-  `DEFINE FIELD name.first ON person` already parses (that rule uses
-  `Idiom`), so a schema can declare a field that no `SET` can assign.
-
-  Fix is one token in `grammar.js` — `$.Ident` → `$.Idiom` in
-  `FieldAssignment` — and it regenerates with no new conflicts. Verified
-  against this repo's suite and the SurrealDB corpus sweep. It is a
-  *cross-repo* change: it lands in `surrealql-tree-sitter`, then the pin
-  moves here.
-
-  The analyzer already reads both shapes, so the pin can move without a
-  matching code change: `field_assignment_target` in
-  [`src/semantic/analyzer.rs`](../src/semantic/analyzer.rs) accepts an
-  `Ident` (pinned revision) or an `Idiom` (fixed revision). Note the
-  fixed grammar wraps *every* target in an `Idiom`, including the plain
-  `SET age = 29` case.
 
 - **A graph hop names no fields.** `Lookup` is
   `seq(choice($.LookupRight, $.LookupLeft, $.LookupBoth), choice($.Ident,

@@ -1771,14 +1771,8 @@ fn classify_unresolved_targets(relevant_nodes: &[Node<'_>]) -> TargetResolution 
 
 /// The assigned-to side of a `FieldAssignment`, as `(dotted name, node)`.
 ///
-/// Accepts both grammar shapes. The pinned grammar declares
-/// `FieldAssignment: seq($.Ident, …)`, so a nested target like
-/// `SET name.first = …` does not parse and the whole `.first` lands in an
-/// ERROR node. Once `FieldAssignment` takes an `Idiom`, the target arrives as
-/// one `Idiom` wrapping the dotted parts, and a plain `SET age = …` arrives as
-/// an `Idiom` around a single `Ident` rather than a bare `Ident`.
-///
-/// Reading both keeps this correct either side of that grammar bump.
+/// A single-segment target is a bare `Ident` (`SET age = …`); a path is one
+/// `Idiom` (`SET name.first = …`, `SET tags[0] = …`), read whole.
 fn field_assignment_target<'tree>(
     assignment: Node<'tree>,
     source: &str,
