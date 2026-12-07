@@ -21,8 +21,8 @@ use crate::semantic::type_name;
 use crate::semantic::types::{
     AccessDef, AccessResult, AnalyzerDef, DocumentAnalysis, EventDef, FieldDef, FunctionDef,
     FunctionLanguage, FunctionParam, GraphIndex, IndexDef, LiveMetadataSnapshot, LookupDirection,
-    MergedSemanticModel, NamedRange, ParamDef, PermissionMode, PermissionRule, QueryAction,
-    QueryFact, SymbolOrigin, TableDef, TargetResolution, WorkspaceIndex,
+    MergedSemanticModel, NamedRange, ParamDef, PermissionAlter, PermissionMode, PermissionRule,
+    QueryAction, QueryFact, SymbolOrigin, TableDef, TargetResolution, WorkspaceIndex,
 };
 
 impl MergedSemanticModel {
@@ -39,6 +39,24 @@ impl MergedSemanticModel {
         }
         for analysis in live.documents.values() {
             model.absorb_analysis(analysis.as_ref());
+        }
+
+        // `ALTER … PERMISSIONS` replaces a defined table's or field's rules, so
+        // it goes after every `DEFINE`. Path order gives one result on every
+        // build when two documents alter one table. Live documents hold
+        // `INFO` output, which has the alterations folded in already.
+        let mut altering: Vec<&DocumentAnalysis> = workspace
+            .documents
+            .values()
+            .map(|analysis| analysis.as_ref())
+            .filter(|analysis| !analysis.permission_alters.is_empty())
+            .collect();
+        altering.sort_by(|left, right| left.uri.as_str().cmp(right.uri.as_str()));
+        for alter in altering
+            .iter()
+            .flat_map(|analysis| &analysis.permission_alters)
+        {
+            model.apply_permission_alter(alter);
         }
 
         for analysis in workspace.documents.values() {
@@ -1531,7 +1549,12 @@ impl MergedSemanticModel {
         settings: &ServerSettings,
     ) -> Vec<Diagnostic> {
         let mut diagnostics = crate::semantic::infer::type_diagnostics(analysis, self, settings);
-        let active_context = settings.active_auth_context();
+        // The built-in `viewer` context stands in when the user configured
+        // none. It says nothing about who runs the query, and a root, namespace
+        // or database user bypasses table permissions, so it decides nothing.
+        let active_context = settings
+            .active_auth_context()
+            .filter(|context| **context != AuthContext::default());
 
         for fact in analysis.query_facts.iter() {
             if fact.target_tables.is_empty() {
@@ -1877,11 +1900,15 @@ impl MergedSemanticModel {
             }
         }
 
-        for table in analysis
-            .tables
-            .iter()
-            .filter(|table| table.permissions.is_empty() && table.explicit)
-        {
+        // The merged rules include every `ALTER … PERMISSIONS`.
+        for table in analysis.tables.iter().filter(|table| {
+            table.permissions.is_empty()
+                && table.explicit
+                && self
+                    .tables
+                    .get(&table.name)
+                    .is_none_or(|merged| merged.permissions.is_empty())
+        }) {
             actions.push(CodeActionOrCommand::CodeAction(CodeAction {
                 title: format!("Add PERMISSIONS clause to table `{}`", table.name),
                 kind: Some(CodeActionKind::REFACTOR_REWRITE),
@@ -2040,6 +2067,29 @@ impl MergedSemanticModel {
         items
     }
 
+    /// Replaces the merged table's or field's rules with an `ALTER`'s. An
+    /// `ALTER` of a table or field that nothing defines changes nothing: the
+    /// engine rejects it, and a table or field only inferred from queries is
+    /// no definition.
+    fn apply_permission_alter(&mut self, alter: &PermissionAlter) {
+        let permissions = match &alter.field {
+            None => self
+                .tables
+                .get_mut(&alter.table)
+                .filter(|table| table.explicit)
+                .map(|table| &mut table.permissions),
+            Some(field) => self
+                .fields
+                .get_mut(&alter.table)
+                .and_then(|fields| fields.get_mut(field))
+                .filter(|field| field.explicit)
+                .map(|field| &mut field.permissions),
+        };
+        if let Some(permissions) = permissions {
+            permissions.clone_from(&alter.permissions);
+        }
+    }
+
     fn absorb_analysis(&mut self, analysis: &DocumentAnalysis) {
         self.query_facts
             .entry(analysis.uri.clone())
@@ -2078,39 +2128,15 @@ impl MergedSemanticModel {
         }
     }
 
+    /// Decides `fact` by `table`'s own rules. A field rule takes no part: the
+    /// engine keeps a denied field's old value and lets the write through.
     fn evaluate_permissions(
         &self,
         fact: &QueryFact,
         table: &TableDef,
         active_context: Option<&AuthContext>,
     ) -> PermissionOutcome {
-        let table_rule = table
-            .permissions
-            .iter()
-            .find(|rule| rule.actions.contains(&fact.action))
-            .cloned();
-
-        let mut field_rule = None;
-        for field in &fact.touched_fields {
-            if let Some(rule) = self
-                .fields
-                .get(table.name.as_str())
-                .and_then(|by_name| by_name.get(field.as_str()))
-                .and_then(|field| {
-                    field
-                        .permissions
-                        .iter()
-                        .find(|rule| rule.actions.contains(&fact.action))
-                })
-                .cloned()
-            {
-                field_rule = Some(rule);
-                break;
-            }
-        }
-
-        let rule = field_rule.or(table_rule);
-        let Some(rule) = rule else {
+        let Some(rule) = effective_rule(&table.permissions, fact.action) else {
             return PermissionOutcome {
                 result: AccessResult::Unknown,
                 message: format!(
@@ -2121,7 +2147,7 @@ impl MergedSemanticModel {
             };
         };
 
-        let result = evaluate_permission_rule(&rule, active_context);
+        let result = evaluate_permission_rule(rule, active_context);
         let message = match result {
             AccessResult::Allowed => format!(
                 "{} is allowed on `{}` for `{}`.",
@@ -2137,6 +2163,12 @@ impl MergedSemanticModel {
                 table.name,
                 compact_preview(&rule.raw)
             ),
+            AccessResult::Unknown if matches!(rule.mode, PermissionMode::None) => format!(
+                "{} on `{}` is denied to record users by `{}`; root, namespace and database users bypass it.",
+                action_label(fact.action),
+                table.name,
+                compact_preview(&rule.raw)
+            ),
             AccessResult::Unknown => format!(
                 "{} on `{}` depends on unresolved permission expression `{}`.",
                 action_label(fact.action),
@@ -2147,6 +2179,15 @@ impl MergedSemanticModel {
 
         PermissionOutcome { result, message }
     }
+}
+
+/// The rule that decides `action`. The engine applies the rules in order, so
+/// the last one to name an action wins.
+fn effective_rule(permissions: &[PermissionRule], action: QueryAction) -> Option<&PermissionRule> {
+    permissions
+        .iter()
+        .rev()
+        .find(|rule| rule.actions.contains(&action))
 }
 
 struct PermissionOutcome {
@@ -2568,7 +2609,7 @@ fn format_table_hover(
     }
     metadata.push(format!(
         "Permissions: {}",
-        table_permission_posture(&table.permissions)
+        permission_posture(&table.permissions, QueryAction::TABLE, false)
     ));
     let mut sections = Vec::new();
     let field_count = model.fields_for_table(&table.name).len();
@@ -2820,7 +2861,7 @@ fn format_field_hover(field: &FieldDef, model: &MergedSemanticModel) -> String {
         format!("Source: {}", origin_label(field.origin)),
         format!(
             "Permissions: {}",
-            table_permission_posture(&field.permissions)
+            permission_posture(&field.permissions, QueryAction::FIELD, true)
         ),
     ];
     if let Some(type_expr) = &field.type_expr {
@@ -2913,12 +2954,21 @@ pub fn function_signature_with_return(
     }
 }
 
-fn table_permission_posture(permissions: &[PermissionRule]) -> &'static str {
+/// `public` when every one of `actions` ends up `FULL`. An action with no rule
+/// is `NONE` on a table and `FULL` on a field: `unlisted_is_full`.
+fn permission_posture(
+    permissions: &[PermissionRule],
+    actions: &[QueryAction],
+    unlisted_is_full: bool,
+) -> &'static str {
     if permissions.is_empty() {
         "no explicit rules"
-    } else if permissions
+    } else if actions
         .iter()
-        .all(|rule| matches!(rule.mode, PermissionMode::Full))
+        .all(|action| match effective_rule(permissions, *action) {
+            Some(rule) => matches!(rule.mode, PermissionMode::Full),
+            None => unlisted_is_full,
+        })
     {
         "public"
     } else {
@@ -2983,7 +3033,10 @@ fn evaluate_permission_rule(
 ) -> AccessResult {
     match &rule.mode {
         PermissionMode::Full => AccessResult::Allowed,
-        PermissionMode::None => AccessResult::Denied,
+        // `NONE` denies record users only. Without a context there is no
+        // telling whether a record user or a system user runs the query.
+        PermissionMode::None if active_context.is_some() => AccessResult::Denied,
+        PermissionMode::None => AccessResult::Unknown,
         PermissionMode::Expression(expression) => {
             evaluate_permission_expression(expression, active_context)
         }
@@ -3241,6 +3294,7 @@ mod tests {
             params: Vec::new(),
             accesses: Vec::new(),
             analyzers: Vec::new(),
+            permission_alters: Vec::new(),
             query_facts: Vec::new(),
             references: Vec::new(),
             syntax_diagnostics: Vec::new(),
@@ -3320,6 +3374,7 @@ mod tests {
                 params: Vec::new(),
                 accesses: Vec::new(),
                 analyzers: Vec::new(),
+                permission_alters: Vec::new(),
                 query_facts: vec![fact],
                 references: Vec::new(),
                 syntax_diagnostics: Vec::new(),
@@ -3335,8 +3390,16 @@ mod tests {
         // SELECT and RELATE are deliberately exempt from static
         // permission checks (their rules are usually row-level and
         // can't be evaluated without an actual record), so this test
-        // uses CREATE to exercise the denied-permission code path.
-        let settings = ServerSettings::default();
+        // uses CREATE to exercise the denied-permission code path. `NONE`
+        // denies only a configured context, not the built-in `viewer`.
+        let settings = ServerSettings {
+            auth_contexts: vec![AuthContext {
+                name: "member".to_string(),
+                ..AuthContext::default()
+            }],
+            active_auth_context: Some("member".to_string()),
+            ..ServerSettings::default()
+        };
         let table = TableDef {
             relation: None,
             name: "person".to_string(),
@@ -3375,6 +3438,7 @@ mod tests {
                 params: Vec::new(),
                 accesses: Vec::new(),
                 analyzers: Vec::new(),
+                permission_alters: Vec::new(),
                 query_facts: vec![crate::semantic::types::QueryFact {
                     action: QueryAction::Create,
                     target_tables: vec!["person".to_string()],
@@ -3473,6 +3537,7 @@ mod tests {
                 params: Vec::new(),
                 accesses: Vec::new(),
                 analyzers: Vec::new(),
+                permission_alters: Vec::new(),
                 query_facts: vec![
                     make_fact(QueryAction::Select),
                     make_fact(QueryAction::Relate),
@@ -3520,6 +3585,7 @@ mod tests {
                 params: Vec::new(),
                 accesses: Vec::new(),
                 analyzers: Vec::new(),
+                permission_alters: Vec::new(),
                 query_facts: Vec::new(),
                 references: Vec::new(),
                 syntax_diagnostics: Vec::new(),
@@ -3571,6 +3637,7 @@ mod tests {
                 params: Vec::new(),
                 accesses: Vec::new(),
                 analyzers: Vec::new(),
+                permission_alters: Vec::new(),
                 query_facts: Vec::new(),
                 references: Vec::new(),
                 syntax_diagnostics: Vec::new(),
@@ -3633,6 +3700,7 @@ mod tests {
             params: Vec::new(),
             accesses: Vec::new(),
             analyzers: Vec::new(),
+            permission_alters: Vec::new(),
             query_facts: Vec::new(),
             references: Vec::new(),
             syntax_diagnostics: Vec::new(),
@@ -4246,6 +4314,7 @@ mod tests {
             params: Vec::new(),
             accesses: Vec::new(),
             analyzers: Vec::new(),
+            permission_alters: Vec::new(),
             query_facts: Vec::new(),
             references: Vec::new(),
             syntax_diagnostics: Vec::new(),

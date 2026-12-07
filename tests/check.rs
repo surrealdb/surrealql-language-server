@@ -379,3 +379,242 @@ fn a_missing_config_under_json_is_the_error_envelope() {
         "{value}"
     );
 }
+
+/// A config file with one auth context the user set, named `member`. Without
+/// one, the built-in `viewer` context decides nothing: a root, namespace or
+/// database user bypasses table permissions.
+fn member_config(dir: &Path, roles: &[&str]) {
+    let roles = serde_json::to_string(roles).expect("roles");
+    write(
+        dir,
+        "member.json",
+        &format!(r#"{{ "authContexts": [{{ "name": "member", "roles": {roles} }}] }}"#),
+    );
+}
+
+/// Runs `check` on `source` with `args`, and returns its exit code and output.
+fn check_source(dir: &Path, source: &str, args: &[&str]) -> (i32, String) {
+    write(dir, "query.surql", source);
+    let output = run_check(dir, &[&["query.surql"], args].concat());
+    (exit_code(&output), stdout(&output))
+}
+
+/// A table's `PERMISSIONS FULL` allows the write, written bare or as `FOR`
+/// groups (issue #67). The SCHEMALESS case runs under `strict`, which does not
+/// hide `permission-unknown`.
+#[test]
+fn a_full_permission_clause_allows_the_write() {
+    let dir = scratch("permissions-full");
+    write(
+        &dir,
+        "strict.json",
+        r#"{ "analysis": { "schemalessDiagnostics": "strict" } }"#,
+    );
+    let field = "DEFINE FIELD name ON user TYPE string;\n";
+    let create = "CREATE user SET name = 'a';\n";
+    for schema in [
+        "DEFINE TABLE user SCHEMAFULL PERMISSIONS FULL;\n",
+        "DEFINE TABLE user SCHEMALESS PERMISSIONS FULL;\n",
+        "DEFINE TABLE user SCHEMAFULL PERMISSIONS FOR select, create, update, delete FULL;\n",
+    ] {
+        let (code, text) = check_source(
+            &dir,
+            &format!("{schema}{field}{create}"),
+            &["--config", "strict.json"],
+        );
+        assert_eq!(code, 0, "{schema}{text}");
+        assert!(text.contains("0 errors, 0 warnings"), "{schema}{text}");
+    }
+}
+
+/// `NONE` and a `$auth.roles` rule are decided only for an auth context the
+/// user set. The built-in `viewer` context leaves them `permission-unknown`.
+#[test]
+fn none_and_role_rules_decide_only_for_a_configured_context() {
+    let dir = scratch("permissions-context");
+    let source = "DEFINE TABLE locked SCHEMAFULL PERMISSIONS NONE;\n\
+                  DEFINE TABLE post SCHEMAFULL PERMISSIONS FOR select FULL, \
+                  FOR create WHERE $auth.roles CONTAINS 'admin';\n\
+                  DEFINE TABLE owned SCHEMAFULL PERMISSIONS FOR create WHERE $auth.id = id;\n\
+                  CREATE locked;\n\
+                  CREATE post;\n\
+                  CREATE owned;\n";
+
+    let (code, text) = check_source(&dir, source, &[]);
+    assert_eq!(code, 0, "{text}");
+    for expected in [
+        "query.surql:4:8 warning[permission-unknown]: CREATE on `locked` is denied to record users",
+        "query.surql:5:8 warning[permission-unknown]: CREATE on `post` depends on",
+        "query.surql:6:8 warning[permission-unknown]: CREATE on `owned` depends on",
+    ] {
+        assert!(text.contains(expected), "{expected}\n{text}");
+    }
+
+    member_config(&dir, &[]);
+    let (code, text) = check_source(&dir, source, &["--config", "member.json"]);
+    assert_eq!(code, 1, "{text}");
+    for expected in [
+        "query.surql:4:8 error[permission-denied]",
+        "query.surql:5:8 error[permission-denied]",
+        "query.surql:6:8 warning[permission-unknown]",
+    ] {
+        assert!(text.contains(expected), "{expected}\n{text}");
+    }
+
+    member_config(&dir, &["admin"]);
+    let (_, text) = check_source(&dir, source, &["--config", "member.json"]);
+    assert!(!text.contains("query.surql:5:"), "{text}");
+}
+
+/// Only the table's rules decide a write. The engine keeps a denied field's old
+/// value and lets the write through, and a field's `FULL` does not open a
+/// table whose `create` is `NONE`.
+#[test]
+fn a_field_rule_neither_allows_nor_denies_the_write() {
+    let dir = scratch("permissions-field");
+    member_config(&dir, &[]);
+    let fields = "DEFINE FIELD open ON t TYPE int PERMISSIONS FULL;\n\
+                  DEFINE FIELD shut ON t TYPE int PERMISSIONS NONE;\n";
+    let writes = "CREATE t SET open = 1, shut = 2;\nCREATE t SET shut = 2, open = 1;\n";
+
+    let full = format!("DEFINE TABLE t SCHEMAFULL PERMISSIONS FULL;\n{fields}{writes}");
+    let (code, text) = check_source(&dir, &full, &["--config", "member.json"]);
+    assert_eq!(code, 0, "{text}");
+    assert!(text.contains("0 errors, 0 warnings"), "{text}");
+
+    let none = format!("DEFINE TABLE t SCHEMAFULL PERMISSIONS NONE;\n{fields}{writes}");
+    let (code, text) = check_source(&dir, &none, &["--config", "member.json"]);
+    assert_eq!(code, 1, "{text}");
+    assert!(
+        text.contains("query.surql:4:8 error[permission-denied]"),
+        "{text}"
+    );
+    assert!(
+        text.contains("query.surql:5:8 error[permission-denied]"),
+        "{text}"
+    );
+
+    // No table rule: the engine's default is `NONE`, not the field's `FULL`.
+    let (code, text) = check_source(
+        &dir,
+        "DEFINE TABLE user SCHEMAFULL;\n\
+         DEFINE FIELD name ON user TYPE string PERMISSIONS FULL;\n\
+         CREATE user SET name = 'a';\n",
+        &[],
+    );
+    assert_eq!(code, 0, "{text}");
+    assert!(
+        text.contains("warning[permission-unknown]: No explicit permission rule found"),
+        "{text}"
+    );
+}
+
+/// The engine applies the groups in order, so the last one to name an action
+/// wins, with or without commas between the groups.
+#[test]
+fn the_last_rule_for_an_action_wins() {
+    let dir = scratch("permissions-last");
+    member_config(&dir, &[]);
+    for schema in [
+        "DEFINE TABLE t SCHEMAFULL PERMISSIONS FOR select, create FULL, FOR create NONE;\n",
+        "DEFINE TABLE t SCHEMAFULL PERMISSIONS FOR select, create FULL FOR create NONE;\n",
+    ] {
+        let (code, text) = check_source(
+            &dir,
+            &format!("{schema}CREATE t;\n"),
+            &["--config", "member.json"],
+        );
+        assert_eq!(code, 1, "{schema}{text}");
+        assert!(
+            text.contains("query.surql:2:8 error[permission-denied]: CREATE is denied on `t` by `FOR create NONE`"),
+            "{schema}{text}"
+        );
+    }
+}
+
+/// An unfinished clause is a parse error, and denies nothing: tree-sitter's
+/// MISSING `None` is no `NONE`.
+#[test]
+fn an_unfinished_permission_clause_denies_nothing() {
+    let dir = scratch("permissions-unfinished");
+    member_config(&dir, &[]);
+    let (_, text) = check_source(
+        &dir,
+        "DEFINE TABLE t SCHEMAFULL PERMISSIONS FOR create;\nCREATE t;\n",
+        &["--config", "member.json"],
+    );
+    assert!(text.contains("query.surql:1:"), "{text}");
+    assert!(text.contains("error[parse]"), "{text}");
+    assert!(!text.contains("permission-denied"), "{text}");
+}
+
+/// `ALTER TABLE … PERMISSIONS` replaces the table's whole rule set, as in the
+/// engine, in the same file or from `--workspace`. Unlisted actions go back to
+/// no rule.
+#[test]
+fn alter_table_permissions_replace_the_defined_rules() {
+    let dir = scratch("permissions-alter");
+    member_config(&dir, &[]);
+    let (code, text) = check_source(
+        &dir,
+        "DEFINE TABLE t SCHEMAFULL;\nALTER TABLE t PERMISSIONS FULL;\nCREATE t;\n",
+        &["--config", "member.json"],
+    );
+    assert_eq!(code, 0, "{text}");
+    assert!(text.contains("0 errors, 0 warnings"), "{text}");
+
+    write(&dir, "schema/001.surql", "DEFINE TABLE t SCHEMAFULL;\n");
+    write(
+        &dir,
+        "schema/002.surql",
+        "ALTER TABLE t PERMISSIONS NONE;\n",
+    );
+    let (code, text) = check_source(
+        &dir,
+        "CREATE t;\n",
+        &["--workspace", "schema", "--config", "member.json"],
+    );
+    assert_eq!(code, 1, "{text}");
+    assert!(
+        text.contains("query.surql:1:8 error[permission-denied]"),
+        "{text}"
+    );
+
+    write(
+        &dir,
+        "schema/001.surql",
+        "DEFINE TABLE t SCHEMAFULL PERMISSIONS FULL;\n",
+    );
+    write(
+        &dir,
+        "schema/002.surql",
+        "ALTER TABLE IF EXISTS t PERMISSIONS FOR select FULL;\n",
+    );
+    let (code, text) = check_source(
+        &dir,
+        "CREATE t;\n",
+        &["--workspace", "schema", "--config", "member.json"],
+    );
+    assert_eq!(code, 0, "{text}");
+    assert!(
+        text.contains("warning[permission-unknown]: No explicit permission rule found for CREATE"),
+        "{text}"
+    );
+
+    // The engine rejects an ALTER of a table that nothing defines, and a
+    // later DEFINE in the same file replaces an earlier ALTER.
+    for (source, expected) in [
+        (
+            "ALTER TABLE t PERMISSIONS NONE;\nCREATE t;\n",
+            "warning[permission-unknown]: No explicit permission rule found for CREATE",
+        ),
+        (
+            "ALTER TABLE t PERMISSIONS NONE;\nDEFINE TABLE t PERMISSIONS FULL;\nCREATE t;\n",
+            "0 errors, 0 warnings",
+        ),
+    ] {
+        let (code, text) = check_source(&dir, source, &["--config", "member.json"]);
+        assert_eq!(code, 0, "{source}\n{text}");
+        assert!(text.contains(expected), "{source}\n{text}");
+    }
+}

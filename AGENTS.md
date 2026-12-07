@@ -96,8 +96,8 @@ added. Key repairs on the code, not the message text.
 | `unknown-type` | error | A type position holds a word SurrealQL's kind grammar does not have. |
 | `unknown-table` | warning | A queried table reads as a typo of an explicitly defined one. |
 | `unknown-field` | warning | A field not defined on an explicit (closed-schema) table. |
-| `permission-denied` | error | Static permission evaluation proved the active auth context is denied. |
-| `permission-unknown` | warning | Permission evaluation could not decide (row-level rules). |
+| `permission-denied` | error | Static permission evaluation proved the configured auth context (`authContexts` in `--config`) is denied. |
+| `permission-unknown` | warning | Permission evaluation could not decide: a row-level rule, or a `NONE` or `$auth.roles` rule with no `authContexts` configured. |
 | `dynamic-target` | warning | A statement target only resolvable at runtime. |
 | `argument-type` | error | An argument cannot satisfy the declared parameter type. |
 | `argument-count` | error | Too many or too few arguments. |
