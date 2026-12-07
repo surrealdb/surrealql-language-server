@@ -76,11 +76,28 @@
 
   The other `ALTER` clauses are still not read.
 
+- **The "Add PERMISSIONS clause to table" code action wrote a clause that
+  does not parse, and that opened the table to reads.** It inserted
+  `PERMISSIONS FOR select FULL, create NONE, update NONE, delete NONE`,
+  which SurrealDB and the grammar both reject: every group needs its own
+  `FOR`. Fixed by hand, that clause also let every record user select from
+  a table that had denied them, because a table with no PERMISSIONS clause
+  is `PERMISSIONS NONE`. It now inserts `PERMISSIONS FOR select NONE, FOR
+  create NONE, FOR update NONE, FOR delete NONE`: the same access the table
+  had, with one group per action to edit.
+- **The "Add PERMISSIONS clause to table" action was listed for every table
+  in the file, wherever the cursor was.** A schema file with 50 tables
+  without a PERMISSIONS clause showed 50 entries in the quick-fix menu on
+  any line. It is now offered only for a `DEFINE TABLE` on a line the
+  request covers.
+
 ### Compatibility
 
 - `check` exits 1 for a write that a `NONE` or `$auth.roles` table rule
   denies to an auth context set in `authContexts`. That write gave a
   `permission-unknown` warning before.
+- Rust API, breaking: `MergedSemanticModel::code_actions` takes the request
+  `range` after `analysis`.
 
 ## 0.6.4 — 2026-11-17
 

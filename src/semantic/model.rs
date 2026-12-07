@@ -25,6 +25,14 @@ use crate::semantic::types::{
     QueryAction, QueryFact, SymbolOrigin, TableDef, TargetResolution, WorkspaceIndex,
 };
 
+/// The clause the "Add PERMISSIONS clause" code action appends to a
+/// `DEFINE TABLE`. A table with no PERMISSIONS clause is `PERMISSIONS NONE`,
+/// so the clause denies every action and applying it grants nothing new. One
+/// group per action lets each be edited alone. Every group needs its own
+/// `FOR`: `FOR select NONE, create NONE` does not parse.
+const ADD_TABLE_PERMISSIONS_CLAUSE: &str =
+    " PERMISSIONS FOR select NONE, FOR create NONE, FOR update NONE, FOR delete NONE";
+
 impl MergedSemanticModel {
     pub fn build(workspace: &WorkspaceIndex, live: &LiveMetadataSnapshot) -> Self {
         let mut model = Self::default();
@@ -1803,6 +1811,7 @@ impl MergedSemanticModel {
         &self,
         uri: &Uri,
         analysis: &DocumentAnalysis,
+        range: Range,
         diagnostics: &[Diagnostic],
     ) -> Vec<CodeActionOrCommand> {
         let mut actions = Vec::new();
@@ -1908,26 +1917,31 @@ impl MergedSemanticModel {
                     .tables
                     .get(&table.name)
                     .is_none_or(|merged| merged.permissions.is_empty())
+                // Whole lines, so a cursor after the statement's `;` still counts.
+                && table.location.range.start.line <= range.end.line
+                && range.start.line <= table.location.range.end.line
         }) {
             actions.push(CodeActionOrCommand::CodeAction(CodeAction {
                 title: format!("Add PERMISSIONS clause to table `{}`", table.name),
                 kind: Some(CodeActionKind::REFACTOR_REWRITE),
                 edit: Some(WorkspaceEdit {
-                    document_changes: Some(DocumentChanges::Operations(vec![ls_types::DocumentChangeOperation::Edit(
-                        TextDocumentEdit {
+                    document_changes: Some(DocumentChanges::Operations(vec![
+                        ls_types::DocumentChangeOperation::Edit(TextDocumentEdit {
                             text_document: OptionalVersionedTextDocumentIdentifier {
                                 uri: uri.clone(),
                                 version: None,
                             },
+                            // The statement node stops before its `;`, so the
+                            // clause lands inside the statement.
                             edits: vec![OneOf::Left(TextEdit {
                                 range: Range {
                                     start: table.location.range.end,
                                     end: table.location.range.end,
                                 },
-                                new_text: " PERMISSIONS FOR select FULL, create NONE, update NONE, delete NONE".to_string(),
+                                new_text: ADD_TABLE_PERMISSIONS_CLAUSE.to_string(),
                             })],
-                        },
-                    )])),
+                        }),
+                    ])),
                     ..WorkspaceEdit::default()
                 }),
                 ..CodeAction::default()
@@ -4336,7 +4350,12 @@ mod tests {
             ..Default::default()
         };
 
-        let actions = model.code_actions(&analysis.uri.clone(), &analysis, &[diagnostic]);
+        let actions = model.code_actions(
+            &analysis.uri.clone(),
+            &analysis,
+            Range::default(),
+            &[diagnostic],
+        );
         let quick_fix = actions
             .iter()
             .find_map(|action| match action {
@@ -4362,7 +4381,12 @@ mod tests {
             ..Default::default()
         };
 
-        let actions = model.code_actions(&analysis.uri.clone(), &analysis, &[diagnostic]);
+        let actions = model.code_actions(
+            &analysis.uri.clone(),
+            &analysis,
+            Range::default(),
+            &[diagnostic],
+        );
         assert!(
             actions.iter().any(|action| matches!(
                 action,
@@ -4386,7 +4410,12 @@ mod tests {
             ..Default::default()
         };
 
-        let actions = model.code_actions(&analysis.uri.clone(), &analysis, &[diagnostic]);
+        let actions = model.code_actions(
+            &analysis.uri.clone(),
+            &analysis,
+            Range::default(),
+            &[diagnostic],
+        );
         assert!(actions.iter().any(|action| matches!(
             action,
             ls_types::CodeActionOrCommand::CodeAction(action)
@@ -4407,7 +4436,12 @@ mod tests {
 
         // `zzz` has no near-miss, so only the parsed suggestion can
         // produce this action.
-        let actions = model.code_actions(&analysis.uri.clone(), &analysis, &[diagnostic]);
+        let actions = model.code_actions(
+            &analysis.uri.clone(),
+            &analysis,
+            Range::default(),
+            &[diagnostic],
+        );
         assert!(actions.iter().any(|action| matches!(
             action,
             ls_types::CodeActionOrCommand::CodeAction(action)
@@ -4428,7 +4462,12 @@ mod tests {
 
         // `zzz` is nowhere near `person` by string distance, so only
         // the precomputed suggestion can produce this action.
-        let actions = model.code_actions(&analysis.uri.clone(), &analysis, &[diagnostic]);
+        let actions = model.code_actions(
+            &analysis.uri.clone(),
+            &analysis,
+            Range::default(),
+            &[diagnostic],
+        );
         assert!(actions.iter().any(|action| matches!(
             action,
             ls_types::CodeActionOrCommand::CodeAction(action)
