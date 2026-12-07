@@ -652,15 +652,20 @@ fn reports_value_which_the_engine_does_not_accept_as_a_type() {
 }
 
 #[test]
-fn adds_nothing_where_the_grammar_already_fails_to_parse() {
-    // Two shapes the tree-sitter grammar rejects although SurrealDB accepts
-    // them: a union in a `ParamDefinition`, and a sized collection. Both already
-    // raise a `parse` diagnostic, and this check must not pile a second,
-    // misleading message on top.
+fn reaches_a_union_and_a_sized_collection_in_a_let_annotation() {
+    // Both failed to parse before grammar `329dcec`: the union hid its second
+    // member from this check, and the length bound raised a `parse` error of its
+    // own. Now each member and the element type are judged, and the bound is
+    // read as no type at all.
     for source in ["LET $a: int | float = 2;", "LET $b: array<float, 10> = 2;"] {
-        assert!(
-            unknown_type_messages(source).is_empty(),
-            "must not add an unknown-type diagnostic to a failed parse: {source}"
+        let diagnostics = syntax_diagnostics_for(source);
+        assert!(diagnostics.is_empty(), "{source}: {diagnostics:?}");
+    }
+    for source in ["LET $a: int | flaot = 2;", "LET $b: array<flaot, 10> = 2;"] {
+        assert_eq!(
+            unknown_type_messages(source),
+            vec!["Unknown type `flaot`. Did you mean `float`?".to_string()],
+            "{source}"
         );
     }
 }
@@ -3462,12 +3467,18 @@ fn a_variadic_types_every_argument_it_absorbs() {
 
 #[test]
 fn a_call_with_an_unparseable_argument_is_never_flagged() {
-    // The pinned grammar cannot parse a signed decimal suffix, so the argument
-    // list holds an `ERROR` node. That node might stand for one argument or
-    // five, which makes the count meaningless — and the form is valid
-    // SurrealQL, so counting it reported a wrong arity on working code.
-    let source = "RETURN math::ceil(-102023.1dec);";
+    // A missing comma leaves the second argument in an `ERROR` node. That node
+    // might stand for one argument or five, which makes the count meaningless.
+    // The guard was written for `math::ceil(-102023.1dec)`, valid SurrealQL
+    // that failed to parse before grammar `329dcec`, where counting reported a
+    // wrong arity on working code. Once it parsed, this test passed without
+    // reaching the guard, so the source is now one no grammar revision accepts.
+    let source = "RETURN math::ceil(1.5 2);";
     let codes = codes_of(&diagnostics_for(source));
+    assert!(
+        codes.contains(&"parse".to_string()),
+        "{source} must fail to parse, or the guard is never reached: {codes:?}"
+    );
     assert!(
         !codes.iter().any(|code| code.starts_with("argument-")),
         "{source} has an unparseable argument, got {codes:?}"
@@ -4134,6 +4145,18 @@ fn a_collection_literal_never_reports_twice() {
         messages[0].contains("the value is `set<string>`"),
         "got {messages:?}"
     );
+}
+
+#[test]
+fn a_literal_the_parser_could_not_read_is_not_walked() {
+    // A stray comma leaves an `ERROR` among the elements, so the walk could only
+    // guess which element `'a'` is, and the `parse` diagnostic covers it.
+    let source = "LET $xs: array<int> = [1, , 'a'];";
+    assert!(
+        codes_of(&diagnostics_for(source)).contains(&"parse".to_string()),
+        "{source} must fail to parse, or the guard is never reached"
+    );
+    assert_eq!(faults_with_code(source, "let-type"), Vec::<String>::new());
 }
 
 #[test]
@@ -5322,11 +5345,17 @@ fn the_right_side_of_a_short_circuit_is_not_reported() {
 
 #[test]
 fn a_fragment_beside_a_parse_error_is_not_reported() {
-    // The pinned grammar cannot parse mock syntax, and it fails by leaving
-    // `ERROR` nodes *beside* a `BinaryExpression` rather than inside it. The
-    // fragment `test:..=-9223372036854775806` then looks like a record id minus
-    // an int, which is neither operand anyone wrote.
-    let codes = codes_of(&diagnostics_for("|test:..=-9223372036854775806|;"));
+    // A stray comma lands in an `ERROR` node *beside* the `BinaryExpression`
+    // that follows rather than inside it, so the subtree alone is a well-formed
+    // record id minus an int. Mock syntax, `|test:..=-9223372036854775806|`,
+    // failed this way until grammar `329dcec` parsed it, so the source is now
+    // one no grammar revision accepts.
+    let source = "RETURN ,test:1 - 9;";
+    let codes = codes_of(&diagnostics_for(source));
+    assert!(
+        codes.contains(&"parse".to_string()),
+        "{source} must fail to parse, or the guard is never reached: {codes:?}"
+    );
     assert!(
         !codes.contains(&"operator-type".to_string()),
         "a parse failure must not become a type error: {codes:?}"
@@ -6734,8 +6763,9 @@ fn what_cannot_be_read_is_left_out_rather_than_guessed() {
         "|$x|"
     );
     // An `ERROR` inside the parameter list could stand for any number of
-    // parameters — a union in a `ParamDefinition` is a known grammar gap — so
-    // the whole closure is unknown rather than a wrong arity.
+    // parameters, so the whole closure is unknown rather than a wrong arity. A
+    // bare union fails to parse there because its `|` closes the list; the
+    // engine rejects it too and wants `<int | float>`.
     assert_eq!(
         closure_binding_type("LET $f = |$x: int | float| $x;", "$f"),
         TypeExpr::Unknown
@@ -6891,6 +6921,57 @@ fn a_closure_takes_part_in_no_arithmetic() {
         operator_messages("LET $f = |$x| $x;\nRETURN $f + 1;"),
         vec!["Cannot perform addition with `|$x|` and `int`."]
     );
+}
+
+// ---------------------------------------------------------------------------
+// Grammar gaps — closed by the `329dcec` pin, and still open
+// ---------------------------------------------------------------------------
+//
+// Grammar #16 closed seven shapes `docs/grammar-gaps.md` listed as open gaps.
+// No test failed when they started to parse, so `AGENTS.md` kept telling agents
+// to leave them alone. These two tests pin both lists.
+
+/// Each reported a `parse` error at `cb2e6b5`. SurrealDB 3.3.5 and 4.0.1 parse
+/// every one.
+#[test]
+fn the_gaps_the_329dcec_pin_closed_parse() {
+    for source in [
+        "RETURN 8 % 3;",
+        "RETURN -[1, 2, 3];",
+        "RETURN |test:1..4|;",
+        "RETURN math::ceil(-102023.1dec);",
+        "LET $a: int | float = 2;",
+        "DEFINE FUNCTION fn::g($x: int | float) { RETURN $x; };",
+        "LET $b: array<float, 10> = 2;",
+        "DEFINE FIELD a ON t TYPE set<int, 3>;",
+        "CREATE person SET name.first = 'John';",
+    ] {
+        let codes = codes_of(&diagnostics_for(source));
+        assert!(!codes.contains(&"parse".to_string()), "{source}: {codes:?}");
+    }
+}
+
+/// The false positives `AGENTS.md` lists. SurrealDB 3.3.5 and 4.0.1 accept all
+/// of them but the `enum`, which only 4.0.1 has. When a pin move fixes one, this
+/// fails: move its entry to that pin's *Fixed by* section in
+/// `docs/grammar-gaps.md`, drop it from `AGENTS.md`, and move its source to the
+/// test above.
+#[test]
+fn the_known_grammar_gaps_still_fail_to_parse() {
+    for source in [
+        "DEFINE TABLE person GRAPHQL_ALIAS \"people\";",
+        "DEFINE FIELD name ON person TYPE string GRAPHQL_ALIAS \"fullName\";",
+        "DEFINE FIELD name ON person TYPE string GRAPHQL_DEPRECATED \"gone\";",
+        "DEFINE TABLE t PERMISSIONS FOR select FULL,;",
+        "DEFINE TABLE t PERMISSIONS FOR select FULL, COMMENT \"x\";",
+        "DEFINE FIELD f ON t TYPE enum<'a', 'b'>;",
+    ] {
+        let codes = codes_of(&diagnostics_for(source));
+        assert!(
+            codes.contains(&"parse".to_string()),
+            "{source} parses now: {codes:?}"
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------

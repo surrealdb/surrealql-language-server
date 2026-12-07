@@ -51,6 +51,13 @@
 - `grammar::is_builtin_function` no longer resolves old spellings, so
   `is_builtin_function("type::thing")` is now `false`, as its documentation
   already said. It now also accepts constants such as `math::PI`.
+- **`AGENTS.md` lists the false `parse` errors that remain.** The six
+  shapes it told agents to leave alone (a union in a `LET` annotation, a sized
+  collection, a nested `SET` target, `%`, a prefix `-` on a non-number and
+  mock syntax) have parsed since the `329dcec` grammar pin in 0.6.4. It now
+  lists the three that still fail: a `GRAPHQL_ALIAS` or `GRAPHQL_DEPRECATED`
+  clause, a comma after the last `PERMISSIONS` group, and an `enum` with two
+  or more values.
 
 ### Fixed
 

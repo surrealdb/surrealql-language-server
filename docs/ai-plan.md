@@ -135,9 +135,11 @@ additive steps:
 
 **The flip side: false positives become poison.** A human shrugs off a wrong
 squiggle; an agent obediently "fixes" valid code until it's invalid. The known
-grammar gaps (`docs/grammar-gaps.md`: `int | float` in LET, `array<T, N>`,
-nested `SET name.first = …`) move from cosmetic to blocking the moment agents
-consume our diagnostics programmatically. Fixing them upstream — or tagging
+grammar gaps (`docs/grammar-gaps.md`) move from cosmetic to blocking the
+moment agents consume our diagnostics programmatically. The `329dcec` pin
+closed the ones first named here (`int | float` in LET, `array<T, N>`, nested
+`SET name.first = …`); `GRAPHQL_ALIAS`, a trailing `PERMISSIONS` comma and a
+multi-value `enum` remain. Fixing them upstream — or tagging
 known-gap patterns as suppressed in machine output — is a hard prerequisite
 for (1) and (2) being trustworthy.
 

@@ -47,10 +47,10 @@ fn uri(path: &str) -> Uri {
 /// The semantic diagnostics, plus the three syntax diagnostics this crate
 /// reasons about rather than merely relays: `unknown-type`, `unknown-function`
 /// and `renamed-function`. The other syntax codes are left out on purpose —
-/// `parse` reports whatever the tree-sitter grammar cannot read, including two
-/// shapes it rejects although SurrealDB accepts them (a union in a
-/// `ParamDefinition`, and `array<float, 10>`). Those are grammar defects tracked
-/// separately, and pulling them in would bury a real regression in known noise.
+/// `parse` reports whatever the tree-sitter grammar cannot read, including
+/// shapes it rejects although SurrealDB accepts them (`docs/grammar-gaps.md`).
+/// Those are grammar defects tracked separately, and pulling them in would bury
+/// a real regression in known noise.
 fn diagnostics_for(source: &str) -> Vec<Diagnostic> {
     let Some(analysis) = analyze_document(uri("q.surql"), source, SymbolOrigin::Local) else {
         return Vec::new();

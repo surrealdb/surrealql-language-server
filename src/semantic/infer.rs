@@ -2524,11 +2524,11 @@ fn check_one_call(node: Node<'_>, ctx: &TypeCtx<'_>, out: &mut Vec<Diagnostic>) 
         return;
     };
     // An argument the parser could not read makes the count meaningless: the
-    // `ERROR` node might stand for one argument or five. The pinned grammar
-    // cannot parse a signed decimal suffix (`-1.5dec`), which is valid
-    // SurrealQL — so counting the error node reported a wrong arity on code
-    // the engine accepts. A syntax diagnostic already covers the position; do
-    // not pile an invented one on top.
+    // `ERROR` node might stand for one argument or five. Before grammar
+    // `329dcec` a decimal with a fraction (`-1.5dec`), which is valid
+    // SurrealQL, failed to parse this way, and counting the error node reported
+    // a wrong arity on code the engine accepts. A syntax diagnostic already
+    // covers the position; do not pile an invented one on top.
     if contains_parse_error(arg_list) {
         return;
     }
@@ -3101,8 +3101,8 @@ fn without_option(ty: &TypeExpr) -> &TypeExpr {
 ///   second, worse message for the same mistake.
 /// * **No parse error.** A subtree the parser could not read says nothing about
 ///   what the author wrote, and a `parse` diagnostic already covers it. Load
-///   bearing: the pinned grammar cannot read a unary minus, so
-///   `[$w, -$h]` is an `ERROR` subtree whose fragments must not be walked.
+///   bearing: the stray comma in `[1, , 'a']` leaves an `ERROR` among the
+///   elements, and walking them would call `'a'` element 2.
 fn element_nodes<'tree>(literal: Node<'tree>, expected: &TypeExpr) -> Option<Vec<Node<'tree>>> {
     let shapes_agree = matches!(
         (literal.kind(), without_option(expected)),
