@@ -1721,11 +1721,22 @@ impl MergedSemanticModel {
                     // under scrutiny *infers* a field def for every
                     // name it assigns, so only an explicit definition
                     // counts as "known" on a closed schema.
-                    let explicitly_defined = self
-                        .fields
-                        .get(table)
-                        .and_then(|by_name| by_name.get(field.as_str()))
-                        .is_some_and(|field_def| field_def.explicit);
+                    //
+                    // A target is judged by its root (`dragon` of `dragon.name`,
+                    // `tags` of `tags[0]`): SurrealDB admits array elements and
+                    // keys below an `any`, `FLEXIBLE` or literal-typed field, and
+                    // below an undefined root on the way to a defined field.
+                    // shortcut: a typo below a closed `object` goes unreported;
+                    // judge the whole path once `FieldDef` keeps `FLEXIBLE`.
+                    let root = field.split(['.', '[', '…']).next().unwrap_or(field);
+                    let explicitly_defined = self.fields.get(table).is_some_and(|by_name| {
+                        by_name.iter().any(|(name, field_def)| {
+                            field_def.explicit
+                                && name.strip_prefix(root).is_some_and(|rest| {
+                                    rest.is_empty() || rest.starts_with(['.', '['])
+                                })
+                        })
+                    });
                     if !explicitly_defined {
                         let range = range_for_name(&fact.field_refs, field, fact.location.range);
                         diagnostics.push(self.unknown_field_diagnostic(table, field, range));
