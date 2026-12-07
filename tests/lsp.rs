@@ -4036,6 +4036,60 @@ fn declared_let_type_is_silent_when_it_matches() {
     assert!(!codes.contains(&"let-type".to_string()), "{codes:?}");
 }
 
+#[test]
+fn an_array_value_fits_a_declared_set() {
+    // SurrealDB 3.3.5 and 4.0.1 run every one of these: the engine converts the
+    // array into a set, sorting and deduplicating it, then coerces each element.
+    for source in [
+        "LET $c: set<int> = [1, 2, 3];",
+        "LET $c: set = [1, 2];",
+        "LET $c: set<int> = [];",
+        "LET $c: option<set<int>> = [2, 1];",
+        "LET $c: set<int> | string = [2, 1];",
+        "LET $c: set<set<int>> = [[1, 2], [2, 1]];",
+        "LET $c: array<set<int>> = [[1, 2]];",
+        // The size is not judged, in either direction.
+        "LET $c: set<int, 3> = [1, 2, 3];",
+        "DEFINE FUNCTION fn::arr() -> array { RETURN [1]; };\nLET $c: set = fn::arr();",
+    ] {
+        let messages: Vec<String> = diagnostics_for(source)
+            .iter()
+            .map(|d| d.message.clone())
+            .collect();
+        assert!(messages.is_empty(), "for {source}: got {messages:?}");
+    }
+}
+
+#[test]
+fn a_set_value_never_fits_a_declared_array() {
+    // The reverse conversion does not exist. Both engines refuse each of these:
+    // "Expected `array` but found `{1, 2}`".
+    for (source, message) in [
+        (
+            "LET $x: array<int> = {2, 1};",
+            "`$x` is declared `array<int>` but the value is `set<int>`.",
+        ),
+        (
+            "LET $x: array = {2, 1};",
+            "`$x` is declared `array` but the value is `set<int>`.",
+        ),
+        (
+            "LET $x: [int, int] = {1, 2};",
+            "`$x` is declared `[int, int]` but the value is `set<int>`.",
+        ),
+        (
+            "DEFINE FUNCTION fn::st() -> set { RETURN [2, 1]; };\nLET $x: array<int> = fn::st();",
+            "`$x` is declared `array<int>` but the value is `set`.",
+        ),
+    ] {
+        let messages: Vec<String> = diagnostics_for(source)
+            .iter()
+            .map(|d| d.message.clone())
+            .collect();
+        assert_eq!(messages, vec![message.to_string()], "for {source}");
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Collection literal element types
 // ---------------------------------------------------------------------------
@@ -4086,6 +4140,79 @@ fn a_mixed_collection_literal_reports_the_bad_element() {
         !faults_with_code("LET $ages: set<int> = { \"20\", 30 };", "let-type")[0].contains("index"),
         "a set fault must not name an index"
     );
+}
+
+#[test]
+fn an_array_literal_declared_as_a_set_is_checked_element_by_element() {
+    // The engine converts the array into a set, then coerces each element, so
+    // the index it reports is the sorted one: `['a', 1]` fails "at index 1" on
+    // SurrealDB 3.3.5 and 4.0.1. The message names no index, as for a set.
+    for source in [
+        "LET $c: set<int> = [1, 'a'];",
+        "LET $c: set<int> = ['a', 1];",
+    ] {
+        assert_eq!(
+            faults_with_code(source, "let-type"),
+            vec!["`$c` is declared `set<int>` but this element is `string`.".to_string()],
+            "for {source}"
+        );
+    }
+    // A uniform bad literal is one whole-value fault, as against `array<int>`.
+    assert_eq!(
+        faults_with_code("LET $c: set<int> = ['a'];", "let-type"),
+        vec!["`$c` is declared `set<int>` but the value is `array<string>`.".to_string()]
+    );
+}
+
+#[test]
+fn an_array_fits_a_set_in_every_checked_position() {
+    // Each of these runs on SurrealDB 3.3.5 and 4.0.1, and each was an error.
+    let source = "\
+        DEFINE FUNCTION fn::f($s: set<int>) { RETURN $s; };\n\
+        DEFINE FUNCTION fn::b($s: set) { RETURN $s; };\n\
+        DEFINE FUNCTION fn::r() -> set<int> { RETURN [3, 1]; };\n\
+        DEFINE FIELD d ON t TYPE set<int> DEFAULT [2, 1, 1];\n\
+        DEFINE FIELD v ON t TYPE set<int> VALUE [3, 1];\n\
+        DEFINE FIELD c ON t TYPE set<int> COMPUTED [3, 3, 1];\n\
+        RETURN fn::f([2, 1, 1]);\n\
+        RETURN fn::b([2, 1, 2]);\n\
+        RETURN set::add([1, 2], 3);\n\
+        RETURN set::union([1, 2], [2, 3]);";
+    let messages: Vec<String> = diagnostics_for(source)
+        .iter()
+        .map(|d| d.message.clone())
+        .collect();
+    assert!(messages.is_empty(), "got {messages:?}");
+
+    // The elements are still judged there. Both engines refuse each of these.
+    for (source, code, message) in [
+        (
+            "DEFINE FUNCTION fn::f($s: set<int>) { RETURN $s; };\nRETURN fn::f(['a']);",
+            "argument-type",
+            "Argument 1 of `fn::f` expects `set<int>`, found `array<string>`.",
+        ),
+        (
+            "DEFINE FUNCTION fn::r() -> set<int> { RETURN ['a']; };",
+            "return-type",
+            "`fn::r` returns `set<int>`, but this value is `array<string>`.",
+        ),
+        (
+            "DEFINE FIELD d ON t TYPE set<int> DEFAULT ['x'];",
+            "field-type",
+            "`d` is declared `set<int>` but this value is `array<string>`.",
+        ),
+        (
+            "DEFINE FIELD d ON t TYPE set<int> VALUE [1, 'x'];",
+            "field-type",
+            "`d` is declared `set<int>` but this element is `string`.",
+        ),
+    ] {
+        assert_eq!(
+            faults_with_code(source, code),
+            vec![message.to_string()],
+            "for {source}"
+        );
+    }
 }
 
 #[test]
