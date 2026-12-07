@@ -13,8 +13,8 @@ use crate::semantic::type_name;
 use crate::semantic::types::{
     AccessDef, AnalyzerDef, DocumentAnalysis, EdgeObservation, EventDef, FieldDef, FunctionDef,
     FunctionLanguage, FunctionParam, IndexDef, InferenceFact, MergedSemanticModel, NamedRange,
-    ParamDef, PermissionMode, PermissionRule, QueryAction, QueryFact, RelationDef, SymbolOrigin,
-    SymbolReference, TableDef, TargetResolution,
+    ParamDef, PermissionAlter, PermissionMode, PermissionRule, QueryAction, QueryFact, RelationDef,
+    SymbolOrigin, SymbolReference, TableDef, TargetResolution,
 };
 
 pub fn analyze_document(uri: Uri, text: &str, origin: SymbolOrigin) -> Option<DocumentAnalysis> {
@@ -68,6 +68,7 @@ pub fn analyze_document_with_limit(
         params: Vec::new(),
         accesses: Vec::new(),
         analyzers: Vec::new(),
+        permission_alters: Vec::new(),
         query_facts: Vec::with_capacity(statement_hint),
         // Most documents hold no RELATE at all, so this one starts empty
         // rather than at the statement hint.
@@ -316,6 +317,13 @@ fn collect_statements(
             extract_query_fact(node, source, lines, uri, QueryAction::Create, analysis);
             return;
         }
+        k::ALTER_STATEMENT => {
+            extract_permission_alter(node, source, lines, uri, origin, analysis);
+            if let Some(symbol) = statement_symbol(node, source, lines, uri) {
+                analysis.document_symbols.push(symbol);
+            }
+            return;
+        }
         // Control-flow and binding statements are *containers*: their
         // bodies hold the statements we actually care about. Record a
         // symbol for the statement itself, then keep descending — the old
@@ -440,6 +448,11 @@ fn extract_table(
         lines,
         node,
     ));
+    // An earlier ALTER in this document failed (no table yet) or this DEFINE
+    // replaced its rules.
+    analysis
+        .permission_alters
+        .retain(|alter| alter.field.is_some() || alter.table != table.name);
     analysis.tables.push(table);
 }
 
@@ -501,6 +514,76 @@ fn parse_relation_clause(clause: Node<'_>, source: &str) -> Option<RelationDef> 
     }
 
     is_relation.then_some(relation)
+}
+
+/// `ALTER TABLE t PERMISSIONS …` or `ALTER FIELD f ON t PERMISSIONS …`. The
+/// other `ALTER` clauses are not read.
+fn extract_permission_alter(
+    node: Node<'_>,
+    source: &str,
+    lines: &LineIndex,
+    uri: &Uri,
+    origin: SymbolOrigin,
+    analysis: &mut DocumentAnalysis,
+) {
+    let children = k::named_children(node);
+    // The last clause counts, as for a DEFINE.
+    let Some(clause) = children
+        .iter()
+        .rfind(|child| child.kind() == k::PERMISSIONS_FOR_CLAUSE)
+    else {
+        return;
+    };
+    let (table, field, actions) = match define_form(node, source).as_deref() {
+        Some("table") => (
+            children
+                .iter()
+                .find(|child| child.kind() == k::IDENT)
+                .and_then(|child| text_of(source, *child)),
+            None,
+            QueryAction::TABLE,
+        ),
+        Some("field") => (
+            children
+                .iter()
+                .find(|child| child.kind() == k::ON_TABLE_CLAUSE)
+                .and_then(|child| identifier_from_on_table_clause(*child, source)),
+            children
+                .iter()
+                .find(|child| matches!(child.kind(), k::IDIOM | k::PATH | k::IDENT))
+                .and_then(|child| k::dotted_name(source, *child)),
+            QueryAction::FIELD,
+        ),
+        _ => return,
+    };
+    let Some(table) = table else {
+        return;
+    };
+    let mut permissions = parse_permission_rules(*clause, actions, source, lines, origin, uri);
+    // The engine starts an ALTER's set from NONE for a field too, unlike
+    // `DEFINE FIELD`, so the field actions the ALTER leaves out become NONE.
+    let unlisted: Vec<_> = actions
+        .iter()
+        .copied()
+        .filter(|action| !permissions.iter().any(|rule| rule.actions.contains(action)))
+        .collect();
+    if field.is_some() && !unlisted.is_empty() {
+        permissions.insert(
+            0,
+            PermissionRule {
+                actions: unlisted,
+                mode: PermissionMode::None,
+                raw: text_of(source, *clause).unwrap_or_default(),
+                origin,
+                location: Some(location(uri, source, lines, *clause)),
+            },
+        );
+    }
+    analysis.permission_alters.push(PermissionAlter {
+        table,
+        field,
+        permissions,
+    });
 }
 
 fn extract_field(
@@ -587,6 +670,10 @@ fn extract_field(
         lines,
         node,
     ));
+    // As for a table: a later DEFINE wins over an earlier ALTER.
+    analysis
+        .permission_alters
+        .retain(|alter| alter.table != table || alter.field.as_ref() != Some(&name));
     analysis.fields.push(field);
 }
 
@@ -3537,6 +3624,69 @@ mod tests {
             rule_shapes(&analysis.functions[0].permissions),
             vec![(vec![Execute], PermissionMode::None)]
         );
+    }
+
+    /// `ALTER TABLE` and `ALTER FIELD` record their `PERMISSIONS`, with the
+    /// same action sets as `DEFINE`, as the engine stores them:
+    /// - An `ALTER` with no `PERMISSIONS` records nothing.
+    /// - The last of two `PERMISSIONS` clauses replaces the first.
+    /// - The field actions an `ALTER FIELD` leaves out become `NONE`. A
+    ///   `FOR delete` group, valid in an `ALTER FIELD`, names none of them.
+    /// - A later `DEFINE` of the same table or field in the document drops the
+    ///   `ALTER`.
+    #[test]
+    fn reads_alter_permission_clauses() {
+        use QueryAction::{Create, Select, Update};
+
+        let analysis = analyze(
+            "ALTER TABLE IF EXISTS t SCHEMAFULL PERMISSIONS FULL PERMISSIONS FOR create NONE;
+             ALTER FIELD a.b ON TABLE t PERMISSIONS FULL;
+             ALTER TABLE t COMMENT 'no permissions';
+             ALTER FIELD IF EXISTS c ON t PERMISSIONS FOR select FULL;
+             ALTER FIELD e ON t PERMISSIONS FOR delete FULL;
+             ALTER TABLE u PERMISSIONS FULL;
+             ALTER FIELD d ON u PERMISSIONS FULL;
+             DEFINE TABLE OVERWRITE u;
+             DEFINE FIELD OVERWRITE d ON u;",
+        );
+        let alters: Vec<_> = analysis
+            .permission_alters
+            .iter()
+            .map(|alter| {
+                (
+                    alter.table.as_str(),
+                    alter.field.as_deref(),
+                    rule_shapes(&alter.permissions),
+                )
+            })
+            .collect();
+        assert_eq!(
+            alters,
+            vec![
+                ("t", None, vec![(vec![Create], PermissionMode::None)]),
+                (
+                    "t",
+                    Some("a.b"),
+                    vec![(vec![Select, Create, Update], PermissionMode::Full)]
+                ),
+                (
+                    "t",
+                    Some("c"),
+                    vec![
+                        (vec![Create, Update], PermissionMode::None),
+                        (vec![Select], PermissionMode::Full)
+                    ]
+                ),
+                (
+                    "t",
+                    Some("e"),
+                    vec![(vec![Select, Create, Update], PermissionMode::None)]
+                ),
+            ]
+        );
+        assert!(analysis.syntax_diagnostics.is_empty());
+        // An ALTER is still a document symbol.
+        assert_eq!(analysis.document_symbols.len(), 9);
     }
 
     #[test]

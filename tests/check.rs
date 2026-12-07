@@ -547,3 +547,74 @@ fn an_unfinished_permission_clause_denies_nothing() {
     assert!(text.contains("error[parse]"), "{text}");
     assert!(!text.contains("permission-denied"), "{text}");
 }
+
+/// `ALTER TABLE … PERMISSIONS` replaces the table's whole rule set, as in the
+/// engine, in the same file or from `--workspace`. Unlisted actions go back to
+/// no rule.
+#[test]
+fn alter_table_permissions_replace_the_defined_rules() {
+    let dir = scratch("permissions-alter");
+    member_config(&dir, &[]);
+    let (code, text) = check_source(
+        &dir,
+        "DEFINE TABLE t SCHEMAFULL;\nALTER TABLE t PERMISSIONS FULL;\nCREATE t;\n",
+        &["--config", "member.json"],
+    );
+    assert_eq!(code, 0, "{text}");
+    assert!(text.contains("0 errors, 0 warnings"), "{text}");
+
+    write(&dir, "schema/001.surql", "DEFINE TABLE t SCHEMAFULL;\n");
+    write(
+        &dir,
+        "schema/002.surql",
+        "ALTER TABLE t PERMISSIONS NONE;\n",
+    );
+    let (code, text) = check_source(
+        &dir,
+        "CREATE t;\n",
+        &["--workspace", "schema", "--config", "member.json"],
+    );
+    assert_eq!(code, 1, "{text}");
+    assert!(
+        text.contains("query.surql:1:8 error[permission-denied]"),
+        "{text}"
+    );
+
+    write(
+        &dir,
+        "schema/001.surql",
+        "DEFINE TABLE t SCHEMAFULL PERMISSIONS FULL;\n",
+    );
+    write(
+        &dir,
+        "schema/002.surql",
+        "ALTER TABLE IF EXISTS t PERMISSIONS FOR select FULL;\n",
+    );
+    let (code, text) = check_source(
+        &dir,
+        "CREATE t;\n",
+        &["--workspace", "schema", "--config", "member.json"],
+    );
+    assert_eq!(code, 0, "{text}");
+    assert!(
+        text.contains("warning[permission-unknown]: No explicit permission rule found for CREATE"),
+        "{text}"
+    );
+
+    // The engine rejects an ALTER of a table that nothing defines, and a
+    // later DEFINE in the same file replaces an earlier ALTER.
+    for (source, expected) in [
+        (
+            "ALTER TABLE t PERMISSIONS NONE;\nCREATE t;\n",
+            "warning[permission-unknown]: No explicit permission rule found for CREATE",
+        ),
+        (
+            "ALTER TABLE t PERMISSIONS NONE;\nDEFINE TABLE t PERMISSIONS FULL;\nCREATE t;\n",
+            "0 errors, 0 warnings",
+        ),
+    ] {
+        let (code, text) = check_source(&dir, source, &["--config", "member.json"]);
+        assert_eq!(code, 0, "{source}\n{text}");
+        assert!(text.contains(expected), "{source}\n{text}");
+    }
+}

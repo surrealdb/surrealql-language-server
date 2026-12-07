@@ -21,8 +21,8 @@ use crate::semantic::type_name;
 use crate::semantic::types::{
     AccessDef, AccessResult, AnalyzerDef, DocumentAnalysis, EventDef, FieldDef, FunctionDef,
     FunctionLanguage, FunctionParam, GraphIndex, IndexDef, LiveMetadataSnapshot, LookupDirection,
-    MergedSemanticModel, NamedRange, ParamDef, PermissionMode, PermissionRule, QueryAction,
-    QueryFact, SymbolOrigin, TableDef, TargetResolution, WorkspaceIndex,
+    MergedSemanticModel, NamedRange, ParamDef, PermissionAlter, PermissionMode, PermissionRule,
+    QueryAction, QueryFact, SymbolOrigin, TableDef, TargetResolution, WorkspaceIndex,
 };
 
 impl MergedSemanticModel {
@@ -39,6 +39,24 @@ impl MergedSemanticModel {
         }
         for analysis in live.documents.values() {
             model.absorb_analysis(analysis.as_ref());
+        }
+
+        // `ALTER … PERMISSIONS` replaces a defined table's or field's rules, so
+        // it goes after every `DEFINE`. Path order gives one result on every
+        // build when two documents alter one table. Live documents hold
+        // `INFO` output, which has the alterations folded in already.
+        let mut altering: Vec<&DocumentAnalysis> = workspace
+            .documents
+            .values()
+            .map(|analysis| analysis.as_ref())
+            .filter(|analysis| !analysis.permission_alters.is_empty())
+            .collect();
+        altering.sort_by(|left, right| left.uri.as_str().cmp(right.uri.as_str()));
+        for alter in altering
+            .iter()
+            .flat_map(|analysis| &analysis.permission_alters)
+        {
+            model.apply_permission_alter(alter);
         }
 
         for analysis in workspace.documents.values() {
@@ -1882,11 +1900,15 @@ impl MergedSemanticModel {
             }
         }
 
-        for table in analysis
-            .tables
-            .iter()
-            .filter(|table| table.permissions.is_empty() && table.explicit)
-        {
+        // The merged rules include every `ALTER … PERMISSIONS`.
+        for table in analysis.tables.iter().filter(|table| {
+            table.permissions.is_empty()
+                && table.explicit
+                && self
+                    .tables
+                    .get(&table.name)
+                    .is_none_or(|merged| merged.permissions.is_empty())
+        }) {
             actions.push(CodeActionOrCommand::CodeAction(CodeAction {
                 title: format!("Add PERMISSIONS clause to table `{}`", table.name),
                 kind: Some(CodeActionKind::REFACTOR_REWRITE),
@@ -2043,6 +2065,29 @@ impl MergedSemanticModel {
             }
         }
         items
+    }
+
+    /// Replaces the merged table's or field's rules with an `ALTER`'s. An
+    /// `ALTER` of a table or field that nothing defines changes nothing: the
+    /// engine rejects it, and a table or field only inferred from queries is
+    /// no definition.
+    fn apply_permission_alter(&mut self, alter: &PermissionAlter) {
+        let permissions = match &alter.field {
+            None => self
+                .tables
+                .get_mut(&alter.table)
+                .filter(|table| table.explicit)
+                .map(|table| &mut table.permissions),
+            Some(field) => self
+                .fields
+                .get_mut(&alter.table)
+                .and_then(|fields| fields.get_mut(field))
+                .filter(|field| field.explicit)
+                .map(|field| &mut field.permissions),
+        };
+        if let Some(permissions) = permissions {
+            permissions.clone_from(&alter.permissions);
+        }
     }
 
     fn absorb_analysis(&mut self, analysis: &DocumentAnalysis) {
@@ -3249,6 +3294,7 @@ mod tests {
             params: Vec::new(),
             accesses: Vec::new(),
             analyzers: Vec::new(),
+            permission_alters: Vec::new(),
             query_facts: Vec::new(),
             references: Vec::new(),
             syntax_diagnostics: Vec::new(),
@@ -3328,6 +3374,7 @@ mod tests {
                 params: Vec::new(),
                 accesses: Vec::new(),
                 analyzers: Vec::new(),
+                permission_alters: Vec::new(),
                 query_facts: vec![fact],
                 references: Vec::new(),
                 syntax_diagnostics: Vec::new(),
@@ -3391,6 +3438,7 @@ mod tests {
                 params: Vec::new(),
                 accesses: Vec::new(),
                 analyzers: Vec::new(),
+                permission_alters: Vec::new(),
                 query_facts: vec![crate::semantic::types::QueryFact {
                     action: QueryAction::Create,
                     target_tables: vec!["person".to_string()],
@@ -3489,6 +3537,7 @@ mod tests {
                 params: Vec::new(),
                 accesses: Vec::new(),
                 analyzers: Vec::new(),
+                permission_alters: Vec::new(),
                 query_facts: vec![
                     make_fact(QueryAction::Select),
                     make_fact(QueryAction::Relate),
@@ -3536,6 +3585,7 @@ mod tests {
                 params: Vec::new(),
                 accesses: Vec::new(),
                 analyzers: Vec::new(),
+                permission_alters: Vec::new(),
                 query_facts: Vec::new(),
                 references: Vec::new(),
                 syntax_diagnostics: Vec::new(),
@@ -3587,6 +3637,7 @@ mod tests {
                 params: Vec::new(),
                 accesses: Vec::new(),
                 analyzers: Vec::new(),
+                permission_alters: Vec::new(),
                 query_facts: Vec::new(),
                 references: Vec::new(),
                 syntax_diagnostics: Vec::new(),
@@ -3649,6 +3700,7 @@ mod tests {
             params: Vec::new(),
             accesses: Vec::new(),
             analyzers: Vec::new(),
+            permission_alters: Vec::new(),
             query_facts: Vec::new(),
             references: Vec::new(),
             syntax_diagnostics: Vec::new(),
@@ -4257,6 +4309,7 @@ mod tests {
             params: Vec::new(),
             accesses: Vec::new(),
             analyzers: Vec::new(),
+            permission_alters: Vec::new(),
             query_facts: Vec::new(),
             references: Vec::new(),
             syntax_diagnostics: Vec::new(),
