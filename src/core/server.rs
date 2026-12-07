@@ -1007,7 +1007,7 @@ where
     pub async fn code_action(&self, params: CodeActionParams) -> Option<CodeActionResponse> {
         let uri = params.text_document.uri;
         let (analysis, model, _) = self.snapshot_for_uri(&uri).await?;
-        Some(model.code_actions(&uri, &analysis, &params.context.diagnostics))
+        Some(model.code_actions(&uri, &analysis, params.range, &params.context.diagnostics))
     }
 
     pub async fn document_highlight(
