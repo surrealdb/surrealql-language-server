@@ -3098,7 +3098,9 @@ fn without_option(ty: &TypeExpr) -> &TypeExpr {
 ///   carry. This is what keeps `VALUE array::distinct($value OR [])` silent.
 /// * **The container shapes must agree.** A `Set` literal against `array<T>` is a
 ///   *shape* fault that [`assignable`] already reports; walking it would add a
-///   second, worse message for the same mistake.
+///   second, worse message for the same mistake. An `Array` literal against
+///   `set<T>` agrees: the engine converts the array into a set, then coerces
+///   each element.
 /// * **No parse error.** A subtree the parser could not read says nothing about
 ///   what the author wrote, and a `parse` diagnostic already covers it. Load
 ///   bearing: the pinned grammar cannot read a unary minus, so
@@ -3106,7 +3108,10 @@ fn without_option(ty: &TypeExpr) -> &TypeExpr {
 fn element_nodes<'tree>(literal: Node<'tree>, expected: &TypeExpr) -> Option<Vec<Node<'tree>>> {
     let shapes_agree = matches!(
         (literal.kind(), without_option(expected)),
-        (k::ARRAY, TypeExpr::Array(_) | TypeExpr::Tuple(_)) | (k::SET, TypeExpr::Set(_))
+        (
+            k::ARRAY,
+            TypeExpr::Array(_) | TypeExpr::Tuple(_) | TypeExpr::Set(_)
+        ) | (k::SET, TypeExpr::Set(_))
     );
     if !shapes_agree || contains_parse_error(literal) {
         return None;
@@ -3116,12 +3121,13 @@ fn element_nodes<'tree>(literal: Node<'tree>, expected: &TypeExpr) -> Option<Vec
 
 /// How to name the faulty element in a message.
 ///
-/// A set carries **no index**. The engine sorts and deduplicates a set before it
-/// coerces, so `{ "20", "30" }` fails at index 0 while `{ "20", 30 }` fails at
-/// index 1 — both verified against a live engine. A source-order index would
-/// therefore contradict the runtime message.
-fn element_label(literal: Node<'_>, index: usize) -> String {
-    if literal.kind() == k::SET {
+/// A set carries **no index**, and neither does an array declared as a set. The
+/// engine sorts and deduplicates a set before it coerces, so `{ "20", "30" }`
+/// fails at index 0 while `{ "20", 30 }` fails at index 1, and `['a', 1]` against
+/// `set<int>` fails at index 1 — all verified against a live engine. A
+/// source-order index would therefore contradict the runtime message.
+fn element_label(declared: &TypeExpr, index: usize) -> String {
+    if matches!(without_option(declared), TypeExpr::Set(_)) {
         "this element".to_string()
     } else {
         format!("element {index}")
@@ -3158,7 +3164,7 @@ fn report_element_faults(
                     .get(*index)
                     .map(|node| node_range(ctx, *node))
                     .unwrap_or_else(|| node_range(ctx, value)),
-                element_label(value, *index),
+                element_label(declared, *index),
             ),
             // A wrong length is about the whole literal, not one element.
             ElementFault::Arity { .. } => (node_range(ctx, value), String::new()),

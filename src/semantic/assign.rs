@@ -239,8 +239,12 @@ pub fn assignable(actual: &TypeExpr, expected: &TypeExpr) -> Verdict {
             }
         }
 
-        // Collections against their bare primitive names.
-        (Array(_) | Tuple(_), Scalar(name)) if name.eq_ignore_ascii_case("array") => {
+        // Collections against their bare primitive names. The engine converts an
+        // array into a set (sorting and deduplicating it) wherever a set is
+        // declared, but never a set into an array.
+        (Array(_) | Tuple(_), Scalar(name))
+            if name.eq_ignore_ascii_case("array") || name.eq_ignore_ascii_case("set") =>
+        {
             Verdict::Compatible
         }
         (Set(_), Scalar(name)) if name.eq_ignore_ascii_case("set") => Verdict::Compatible,
@@ -249,15 +253,18 @@ pub fn assignable(actual: &TypeExpr, expected: &TypeExpr) -> Verdict {
         (Scalar(name), Array(_) | Tuple(_)) if name.eq_ignore_ascii_case("array") => {
             Verdict::Unknown
         }
+        (Scalar(name), Array(_) | Tuple(_)) if name.eq_ignore_ascii_case("set") => {
+            Verdict::Incompatible
+        }
         (Scalar(name), Object(_)) if name.eq_ignore_ascii_case("object") => Verdict::Unknown,
         (Scalar(name), Record(_)) if name.eq_ignore_ascii_case("record") => Verdict::Unknown,
 
-        (Array(from), Array(to)) | (Set(from), Set(to)) => match assignable(from, to) {
+        (Array(from), Array(to) | Set(to)) | (Set(from), Set(to)) => match assignable(from, to) {
             // An empty `[]` types as `array<any>`; never punish it.
             Verdict::Incompatible => Verdict::Incompatible,
             _ => Verdict::Compatible,
         },
-        (Tuple(from), Array(to)) => {
+        (Tuple(from), Array(to) | Set(to)) => {
             if from
                 .iter()
                 .any(|item| assignable(item, to).is_incompatible())
@@ -309,17 +316,20 @@ pub fn assignable(actual: &TypeExpr, expected: &TypeExpr) -> Verdict {
                 {
                     Verdict::Unknown
                 }
+                _ if from.eq_ignore_ascii_case("array") && to.eq_ignore_ascii_case("set") => {
+                    Verdict::Compatible
+                }
                 _ => Verdict::Incompatible,
             }
         }
 
-        // Structurally different shapes with nothing in common.
+        // Structurally different shapes with nothing in common, and a set where
+        // an array is declared.
         (Record(_), Array(_) | Tuple(_) | Set(_) | Object(_))
         | (Array(_) | Tuple(_) | Set(_) | Object(_), Record(_))
         | (Object(_), Array(_) | Tuple(_) | Set(_))
         | (Array(_) | Tuple(_) | Set(_), Object(_))
-        | (Set(_), Array(_) | Tuple(_))
-        | (Array(_) | Tuple(_), Set(_)) => Verdict::Incompatible,
+        | (Set(_), Array(_) | Tuple(_)) => Verdict::Incompatible,
 
         // A scalar flowing into a collection slot is a runtime question, not an
         // error. An aggregate supplies the whole group where the source text
@@ -723,6 +733,45 @@ mod tests {
     }
     fn tup(members: &[TypeExpr]) -> TypeExpr {
         TypeExpr::Tuple(members.to_vec())
+    }
+
+    #[test]
+    fn an_array_fits_a_set_but_a_set_never_fits_an_array() {
+        // SurrealDB 3.3.5 and 4.0.1 convert an array wherever a set is declared,
+        // then coerce each element. Neither converts a set into an array.
+        for array in [arr(s("int")), tup(&[s("int"), s("int")]), s("array")] {
+            assert_eq!(
+                assignable(&array, &s("set")),
+                Verdict::Compatible,
+                "{array}"
+            );
+        }
+        assert_eq!(
+            assignable(&arr(s("int")), &set(s("int"))),
+            Verdict::Compatible
+        );
+        assert_eq!(
+            assignable(&tup(&[s("int"), s("int")]), &set(s("int"))),
+            Verdict::Compatible
+        );
+        assert_eq!(
+            assignable(&arr(s("string")), &set(s("int"))),
+            Verdict::Incompatible
+        );
+        assert_eq!(
+            assignable(&tup(&[s("int"), s("string")]), &set(s("int"))),
+            Verdict::Incompatible
+        );
+
+        for array in [arr(s("int")), tup(&[s("int"), s("int")]), s("array")] {
+            for value in [set(s("int")), s("set")] {
+                assert_eq!(
+                    assignable(&value, &array),
+                    Verdict::Incompatible,
+                    "{value} -> {array}"
+                );
+            }
+        }
     }
 
     #[test]

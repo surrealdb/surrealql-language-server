@@ -27,6 +27,15 @@
   `WHERE` with no condition, but SurrealDB does not, so `check` exited 0 on a
   statement that cannot run.
   ([#66](https://github.com/surrealdb/surrealql-language-server/issues/66))
+- **An array where a `set` is declared was an error.** `LET $c: set<int> =
+  [1, 2, 3];` reported `let-type`, and an array passed as a `set` argument
+  (`set::add([1, 2], 3)`), returned as one, or given as a `set` field's
+  `DEFAULT`, `VALUE` or `COMPUTED` was an error too. SurrealDB 3.3.5 and
+  4.0.1 convert the array into a set, so these now pass. Each element is
+  still checked: `LET $c: set<int> = [1, 'a'];` is an error. A set where an
+  array is declared is still an error, as in the engine, and now also when
+  the set is typed as a bare `set`, as in `math::sum(type::set([1, 2]))`. The
+  size in `set<int, 2>` is not checked, the same as for an array.
 
 ### Changed
 
