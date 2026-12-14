@@ -11,8 +11,9 @@ name: Publish
 # See docs/publishing.md for the release steps, the bucket layout and the
 # one-time setup.
 #
-# The npm trusted publisher is pinned to this file's name. Renaming it breaks
-# npm publishing until the package's trusted publisher is updated to match.
+# The npm and crates.io trusted publishers are pinned to this file's name, and
+# the crates.io one also to the `crates-io` environment. Renaming either breaks
+# that registry's publishing until its trusted publisher is updated to match.
 
 run-name: 'Publish ${{ github.ref_name }}'
 
@@ -282,6 +283,10 @@ jobs:
         name: Publish to crates.io
         needs: [check, prepare]
         runs-on: ubuntu-latest
+        environment: crates-io
+        permissions:
+            contents: read
+            id-token: write
         steps:
             - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
               with:
@@ -291,12 +296,17 @@ jobs:
             - uses: dtolnay/rust-toolchain@3c5f7ea28cd621ae0bf5283f0e981fb97b8a7af9
               with:
                   toolchain: 1.94.0
+            # Exchanges the job's OIDC token for a short-lived crates.io
+            # publish token.
+            - name: Authenticate to crates.io
+              id: crates-io-auth
+              uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
             # No build cache in a publishing job: a cache entry written by any
             # other run would feed the published output.
             - name: Publish to crates.io
               run: cargo publish
               env:
-                  CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+                  CARGO_REGISTRY_TOKEN: ${{ steps.crates-io-auth.outputs.token }}
                   TREE_SITTER_SURREALQL_DIR: ${{ github.workspace }}/../surrealql-tree-sitter
 
     npm:
