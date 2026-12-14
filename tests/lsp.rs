@@ -7088,8 +7088,9 @@ fn a_block_if_as_an_object_value_parses() {
 // ---------------------------------------------------------------------------
 //
 // Issue #55: at `cb2e6b5` the grammar had no `DEFINE SEQUENCE`, so each
-// statement below reported a `parse` error. The clauses are in the order
-// SurrealDB 4.0.1 requires; 3.3.5 accepts any order.
+// statement below reported a `parse` error. SurrealDB 4.0.1 takes the clauses
+// only in the order `BATCH`, `START`, `TIMEOUT`; 3.3.5 takes them in any
+// order, and the grammar follows 3.3.5. The name is an expression in both.
 
 #[test]
 fn define_sequence_parses() {
@@ -7100,6 +7101,12 @@ fn define_sequence_parses() {
         "DEFINE SEQUENCE OVERWRITE seq BATCH 250 START -25;",
         "DEFINE SEQUENCE seq TIMEOUT 5s;",
         "DEFINE SEQUENCE seq BATCH 1000 START 0 TIMEOUT 5s;",
+        // 3.3.5 only.
+        "DEFINE SEQUENCE seq START 1 BATCH 1;",
+        "DEFINE SEQUENCE seq TIMEOUT 1s START 1;",
+        // SurrealDB's `language-tests/…/parameterized/schema/sequence.surql`.
+        "LET $name = \"test\";\nLET $batch = 100;\nLET $start = 0;\nLET $timeout = 5s;\n\
+         DEFINE SEQUENCE $name BATCH $batch START $start TIMEOUT $timeout;",
     ] {
         let diagnostics = diagnostics_for(statement);
         assert!(
