@@ -19,8 +19,10 @@ shape:
   in `parser-next/src/parse/stmt/define.rs` at v4.0.1). So `PERMISSIONS FOR
   select FULL,;` and `PERMISSIONS FOR select FULL, COMMENT "x"` are valid, and
   SurrealDB 3.3.5 and 4.0.1 both accept them. At `329dcec` each reported a
-  `parse` error at the comma. `INFO FOR DB` does not print this comma, so
-  only a schema written by hand has it.
+  `parse` error at the comma, in `DEFINE TABLE`, `DEFINE FIELD`, `ALTER TABLE`
+  and `ALTER FIELD` alike: the four share `PermissionsForClause`. `INFO FOR
+  DB` and `INFO FOR TABLE` do not print this comma, so only a schema written
+  by hand has it.
 
 The comma is anonymous, so no tree changed where the input already parsed,
 and `node_kind.rs` needed no change. A group without its own `FOR`, as in

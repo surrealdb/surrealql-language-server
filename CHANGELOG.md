@@ -6,7 +6,8 @@
 
 - The grammar pin moves from `329dcec` to `485bf89`. A comma after the last
   `PERMISSIONS FOR` group, as in `PERMISSIONS FOR select FULL, COMMENT "x"`,
-  no longer reports a `parse` error. SurrealDB 3.3.5 and 4.0.1 accept it. See
+  no longer reports a `parse` error in `DEFINE TABLE`, `DEFINE FIELD`, `ALTER
+  TABLE` or `ALTER FIELD`. SurrealDB 3.3.5 and 4.0.1 accept it. See
   `docs/grammar-gaps.md`.
 
 ### Added
