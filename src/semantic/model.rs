@@ -1728,6 +1728,7 @@ impl MergedSemanticModel {
                     // below an undefined root on the way to a defined field.
                     // shortcut: a typo below a closed `object` goes unreported;
                     // judge the whole path once `FieldDef` keeps `FLEXIBLE`.
+                    // `…` is the grammar's one-character flatten (`tags…`).
                     let root = field.split(['.', '[', '…']).next().unwrap_or(field);
                     let explicitly_defined = self.fields.get(table).is_some_and(|by_name| {
                         by_name.iter().any(|(name, field_def)| {
