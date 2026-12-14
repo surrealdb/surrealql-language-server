@@ -336,7 +336,9 @@ pub fn assignable(actual: &TypeExpr, expected: &TypeExpr) -> Verdict {
         // names one field, so `math::sum(<float> usage)` inside
         // `AS SELECT … GROUP BY …` is valid SurrealQL even though the argument
         // reads as a single float. Modelling that context is out of reach, and
-        // reporting it flagged SurrealDB's own view tests.
+        // reporting it flagged SurrealDB's own view tests. A bare `set` into an
+        // array slot is the exception, settled above: a set never becomes an
+        // array, and a group of sets fails every builtin `array<T>` parameter.
         (Scalar(_), Set(_) | Array(_) | Tuple(_)) => Verdict::Unknown,
         // The reverse stays an error: a collection where a scalar is wanted is
         // wrong in any context, and `array::at([1, 2], [1, 2])` depends on it.
