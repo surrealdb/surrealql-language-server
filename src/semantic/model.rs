@@ -1101,22 +1101,31 @@ impl MergedSemanticModel {
     }
 
     /// Nearest explicitly defined field on `table` — the unknown-field
-    /// "did you mean" candidate.
-    fn find_nearest_explicit_field(&self, table: &str, unknown: &str) -> Option<&FieldDef> {
+    /// "did you mean" candidate — matching `unknown` against `key` of each
+    /// field's name.
+    fn find_nearest_explicit_field(
+        &self,
+        table: &str,
+        unknown: &str,
+        key: fn(&str) -> &str,
+    ) -> Option<&FieldDef> {
         // Only this table's fields rather than a filter over every field in
         // the workspace — the same reason `fields_for_table` reads the group.
         self.fields
             .get(table)?
             .values()
-            .filter(|field| field.name.as_str() != unknown)
-            .filter(|field| can_reach_near_miss_threshold(unknown, &field.name))
+            .filter(|field| key(&field.name) != unknown)
+            .filter(|field| can_reach_near_miss_threshold(unknown, key(&field.name)))
             .filter(|field| field.explicit)
-            .map(|field| (field, jaro_winkler(unknown, &field.name)))
+            .map(|field| (field, jaro_winkler(unknown, key(&field.name))))
             .filter(|(_, score)| *score > NEAR_MISS_THRESHOLD)
+            // A tie goes to the name that sorts first (`dragon` before
+            // `dragon.name`), so the answer does not depend on hash order.
             .max_by(|left, right| {
                 left.1
                     .partial_cmp(&right.1)
                     .unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| right.0.name.cmp(&left.0.name))
             })
             .map(|(field, _)| field)
     }
@@ -1802,19 +1811,26 @@ impl MergedSemanticModel {
     }
 
     fn unknown_field_diagnostic(&self, table: &str, field: &str, range: Range) -> Diagnostic {
-        let suggestion = self.find_nearest_explicit_field(table, field);
-        let message = match suggestion {
-            Some(candidate) => format!(
-                "Unknown field `{table}.{field}`. Did you mean `{}`?",
-                candidate.name
-            ),
+        // A nested target's typo is in its root (`drgon` of `drgon.name`):
+        // match the root against the roots of defined fields, keep the rest.
+        let root = target_root(field);
+        let rest = &field[root.len()..];
+        let suggestion = if rest.is_empty() {
+            self.find_nearest_explicit_field(table, field, |name| name)
+                .map(|candidate| (candidate, candidate.name.clone()))
+        } else {
+            self.find_nearest_explicit_field(table, root, target_root)
+                .map(|candidate| (candidate, format!("{}{rest}", target_root(&candidate.name))))
+        };
+        let message = match &suggestion {
+            Some((_, name)) => format!("Unknown field `{table}.{field}`. Did you mean `{name}`?"),
             None => format!("Unknown field `{table}.{field}`."),
         };
-        let data = match suggestion {
-            Some(candidate) => serde_json::json!({
+        let data = match &suggestion {
+            Some((_, name)) => serde_json::json!({
                 "table": table,
                 "field": field,
-                "suggestion": candidate.name,
+                "suggestion": name,
             }),
             None => serde_json::json!({ "table": table, "field": field }),
         };
@@ -1825,7 +1841,7 @@ impl MergedSemanticModel {
             source: Some("surreal-language-server".to_string()),
             message,
             data: Some(data),
-            related_information: suggestion.map(|candidate| {
+            related_information: suggestion.map(|(candidate, _)| {
                 vec![DiagnosticRelatedInformation {
                     location: candidate.location.clone(),
                     message: format!("`{}` is defined here.", candidate.name),

@@ -5869,8 +5869,8 @@ fn a_nested_set_target_is_known_once_its_root_field_is() {
         unknown,
         [
             "Unknown field `mytable.drgon.name`. Did you mean `dragon.name`?",
-            "Unknown field `mytable.tag.x`.",
-            "Unknown field `mytable.nt.x`. Did you mean `nt`?",
+            "Unknown field `mytable.tag.x`. Did you mean `tags.x`?",
+            "Unknown field `mytable.nt.x`.",
         ]
     );
 }
