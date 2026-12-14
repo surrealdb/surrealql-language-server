@@ -7083,14 +7083,14 @@ fn a_block_if_as_an_object_value_parses() {
     );
 }
 
+// #54: the legacy `IF … THEN … END` form failed the same way at `cb2e6b5`
+// (``Invalid SurrealQL syntax near `IF TRUE THEN TRUE ELSE`.``). The first two
+// tests hold the issue's statements verbatim; the third is the `DEFAULT IF …`
+// it names without a snippet. All three validate on SurrealDB 3.3.5 and 4.0.1.
+
 #[test]
-fn a_legacy_if_parses_in_every_expression_position() {
-    // #54: the legacy `IF … THEN … END` form failed the same way at `cb2e6b5`
-    // (``Invalid SurrealQL syntax near `IF TRUE THEN TRUE ELSE`.``). The issue's
-    // two statements verbatim, then a `DEFAULT IF …`, which it names without a
-    // snippet. All three validate on SurrealDB 3.3.5 and 4.0.1.
-    for source in [
-        r#"
+fn a_legacy_if_in_a_permission_where_parses() {
+    let source = r#"
 DEFINE TABLE mytable SCHEMAFULL
 PERMISSIONS
     FOR select WHERE
@@ -7099,8 +7099,18 @@ PERMISSIONS
         ELSE
             FALSE
         END;
-"#,
-        r#"
+"#;
+    let diagnostics = diagnostics_for(source);
+    assert!(
+        diagnostics.is_empty(),
+        "got {:?}",
+        messages_of(&diagnostics)
+    );
+}
+
+#[test]
+fn a_legacy_if_as_a_content_object_value_parses() {
+    let source = r#"
 CREATE mytable:ulid() CONTENT {
     action: IF TRUE THEN {
         to: 1,
@@ -7108,15 +7118,23 @@ CREATE mytable:ulid() CONTENT {
         to: 2,
     } END
 };
-"#,
-        "DEFINE TABLE mytable SCHEMAFULL;\n\
-         DEFINE FIELD f ON mytable DEFAULT IF TRUE THEN 1 ELSE 2 END;",
-    ] {
-        let diagnostics = diagnostics_for(source);
-        assert!(
-            diagnostics.is_empty(),
-            "`{source}` got {:?}",
-            messages_of(&diagnostics)
-        );
-    }
+"#;
+    let diagnostics = diagnostics_for(source);
+    assert!(
+        diagnostics.is_empty(),
+        "got {:?}",
+        messages_of(&diagnostics)
+    );
+}
+
+#[test]
+fn a_legacy_if_as_a_field_default_parses() {
+    let source = "DEFINE TABLE mytable SCHEMAFULL;\n\
+                  DEFINE FIELD f ON mytable DEFAULT IF TRUE THEN 1 ELSE 2 END;";
+    let diagnostics = diagnostics_for(source);
+    assert!(
+        diagnostics.is_empty(),
+        "got {:?}",
+        messages_of(&diagnostics)
+    );
 }
