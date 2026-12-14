@@ -21,6 +21,10 @@ inconsistencies (#23). For this server that means:
 - **A block `IF` as an expression.** `PERMISSIONS FOR create WHERE (IF kind =
   'a' { true } ELSE { false })` and `RETURN { acc: IF $skip { 1 } ELSE { 2 } }`
   each reported a `parse` error at `cb2e6b5`.
+- **A comma between permission groups.** `PERMISSIONS FOR select, update
+  WHERE id = $auth, FOR create, delete NONE`, as `INFO FOR DB` prints it,
+  reported a `parse` error at the comma at `cb2e6b5`
+  ([#53](https://github.com/surrealdb/surrealql-language-server/issues/53)).
 - **`SYSTEM`, `RETRY` and `MAXDEPTH`** are grammar keywords, so they leave
   `OFFERS_THE_GRAMMAR_CANNOT_PARSE` in
   [`src/core/statement_shape.rs`](../src/core/statement_shape.rs); the two
