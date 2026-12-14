@@ -528,12 +528,9 @@ fn extract_permission_alter(
 ) {
     let children = k::named_children(node);
     // The last clause counts, as for a DEFINE.
-    let Some(clause) = children
+    let clause = children
         .iter()
-        .rfind(|child| child.kind() == k::PERMISSIONS_FOR_CLAUSE)
-    else {
-        return;
-    };
+        .rfind(|child| child.kind() == k::PERMISSIONS_FOR_CLAUSE);
     let (table, field, actions) = match define_form(node, source).as_deref() {
         Some("table") => (
             children
@@ -559,31 +556,68 @@ fn extract_permission_alter(
     let Some(table) = table else {
         return;
     };
-    let mut permissions = parse_permission_rules(*clause, actions, source, lines, origin, uri);
-    // The engine starts an ALTER's set from NONE for a field too, unlike
-    // `DEFINE FIELD`, so the field actions the ALTER leaves out become NONE.
-    let unlisted: Vec<_> = actions
-        .iter()
-        .copied()
-        .filter(|action| !permissions.iter().any(|rule| rule.actions.contains(action)))
-        .collect();
-    if field.is_some() && !unlisted.is_empty() {
-        permissions.insert(
-            0,
-            PermissionRule {
-                actions: unlisted,
-                mode: PermissionMode::None,
-                raw: text_of(source, *clause).unwrap_or_default(),
-                origin,
-                location: Some(location(uri, source, lines, *clause)),
-            },
-        );
+    let permissions = clause.map(|clause| {
+        let mut permissions = parse_permission_rules(*clause, actions, source, lines, origin, uri);
+        // The engine starts an ALTER's set from NONE for a field too, unlike
+        // `DEFINE FIELD`, so the field actions the ALTER leaves out become NONE.
+        let unlisted: Vec<_> = actions
+            .iter()
+            .copied()
+            .filter(|action| !permissions.iter().any(|rule| rule.actions.contains(action)))
+            .collect();
+        if field.is_some() && !unlisted.is_empty() {
+            permissions.insert(
+                0,
+                PermissionRule {
+                    actions: unlisted,
+                    mode: PermissionMode::None,
+                    raw: text_of(source, *clause).unwrap_or_default(),
+                    origin,
+                    location: Some(location(uri, source, lines, *clause)),
+                },
+            );
+        }
+        permissions
+    });
+    // `ALTER FIELD` also sets or drops the type and the FLEXIBLE flag, in
+    // source order: `TYPE object FLEXIBLE`, `FLEXIBLE`, `DROP TYPE`,
+    // `DROP FLEXIBLE`.
+    let (mut type_expr, mut flexible) = (None, None);
+    if field.is_some() {
+        let mut after_drop = false;
+        for child in &children {
+            if child.kind() == k::TYPE_CLAUSE {
+                type_expr = Some(
+                    second_type_payload(*child).and_then(|payload| type_expr_of(payload, source)),
+                );
+                if is_flexible(*child, source) {
+                    flexible = Some(true);
+                }
+            } else if k::is_kw(*child, source, "FLEXIBLE") {
+                flexible = Some(!after_drop);
+            } else if after_drop && k::is_kw(*child, source, "TYPE") {
+                type_expr = Some(None);
+            }
+            after_drop = k::is_kw(*child, source, "DROP");
+        }
+    }
+    if permissions.is_none() && type_expr.is_none() && flexible.is_none() {
+        return;
     }
     analysis.permission_alters.push(PermissionAlter {
         table,
         field,
         permissions,
+        type_expr,
+        flexible,
     });
+}
+
+/// `TYPE object FLEXIBLE` (3.x) or `FLEXIBLE TYPE object` (2.x).
+fn is_flexible(type_clause: Node<'_>, source: &str) -> bool {
+    k::named_children(type_clause)
+        .iter()
+        .any(|child| k::is_kw(*child, source, "FLEXIBLE"))
 }
 
 fn extract_field(
@@ -620,12 +654,7 @@ fn extract_field(
     let type_expr = type_clause
         .and_then(|clause| second_type_payload(*clause))
         .and_then(|payload| type_expr_of(payload, source));
-    // 3.x writes `TYPE object FLEXIBLE`, 2.x wrote `FLEXIBLE TYPE object`.
-    let flexible = type_clause.is_some_and(|clause| {
-        k::named_children(*clause)
-            .iter()
-            .any(|child| k::is_kw(*child, source, "FLEXIBLE"))
-    });
+    let flexible = type_clause.is_some_and(|clause| is_flexible(*clause, source));
 
     let field = FieldDef {
         table: table.clone(),
@@ -3776,7 +3805,7 @@ mod tests {
                 (
                     alter.table.as_str(),
                     alter.field.as_deref(),
-                    rule_shapes(&alter.permissions),
+                    rule_shapes(alter.permissions.as_deref().unwrap_or_default()),
                 )
             })
             .collect();

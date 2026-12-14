@@ -67,14 +67,20 @@ pub struct PermissionRule {
     pub location: Option<Location>,
 }
 
-/// `ALTER TABLE t PERMISSIONS …` or `ALTER FIELD f ON t PERMISSIONS …`. As in
-/// the engine, its rules replace the defined table's or field's whole set.
+/// `ALTER TABLE t PERMISSIONS …`, or an `ALTER FIELD f ON t` that changes the
+/// field's permissions, `TYPE` or `FLEXIBLE`. As in the engine, each part it
+/// sets replaces the defined table's or field's; `None` leaves that part alone.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PermissionAlter {
     pub table: String,
     /// `None` for `ALTER TABLE`.
     pub field: Option<String>,
-    pub permissions: Vec<PermissionRule>,
+    /// The whole new rule set.
+    pub permissions: Option<Vec<PermissionRule>>,
+    /// `TYPE …`, or `Some(None)` for `DROP TYPE` (and a type it cannot read).
+    pub type_expr: Option<Option<TypeExpr>>,
+    /// `FLEXIBLE` or `DROP FLEXIBLE`.
+    pub flexible: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

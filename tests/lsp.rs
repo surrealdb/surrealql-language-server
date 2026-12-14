@@ -5903,6 +5903,39 @@ fn flexible_is_read_after_or_before_the_type() {
     }
 }
 
+/// `ALTER FIELD` changes what a nested target is judged by. SurrealDB 3.3.5
+/// and 4.0.1 accept the first `UPDATE` (an object made `FLEXIBLE`, an object
+/// turned `any`) and refuse each one after it (`DROP FLEXIBLE`, `any` turned
+/// `object`).
+#[test]
+fn a_nested_set_target_is_judged_after_alter_field() {
+    let source = "DEFINE TABLE t SCHEMAFULL PERMISSIONS FULL;\n\
+                  DEFINE FIELD meta ON t TYPE object;\n\
+                  DEFINE FIELD other ON t TYPE object;\n\
+                  DEFINE FIELD third ON t TYPE object FLEXIBLE;\n\
+                  DEFINE FIELD fifth ON t TYPE any;\n\
+                  ALTER FIELD meta ON t FLEXIBLE;\n\
+                  ALTER FIELD other ON t TYPE any;\n\
+                  ALTER FIELD third ON t DROP FLEXIBLE;\n\
+                  ALTER FIELD fifth ON t TYPE object;\n\
+                  UPDATE t SET meta.x = 1, other.x = 1;\n\
+                  UPDATE t SET third.x = 1;\n\
+                  UPDATE t SET fifth.x = 1;";
+    let diagnostics = diagnostics_for(source);
+    let unknown: Vec<_> = diagnostics
+        .iter()
+        .filter(|d| codes_of(std::slice::from_ref(d)) == ["unknown-field"])
+        .map(|d| d.message.as_str())
+        .collect();
+    assert_eq!(
+        unknown,
+        [
+            "Unknown field `t.third.x`. Did you mean `third`?",
+            "Unknown field `t.fifth.x`. Did you mean `fifth`?",
+        ]
+    );
+}
+
 /// A single-segment target stays the bare `Ident` it always was.
 #[test]
 fn a_plain_set_target_is_unaffected_by_the_target_shape() {
