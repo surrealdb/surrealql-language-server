@@ -506,6 +506,50 @@ mod tests {
     }
 
     #[test]
+    fn remainder_takes_two_numbers_only() {
+        // `TryRem` has one arm, two numbers, promoted by the same macro as `+`.
+        // 3.3.5 and 4.0.1 answer `[8 % 3, 8 % 3.5, 8 % 3dec]` as int, float,
+        // decimal.
+        for (left, right, expected) in [
+            ("int", "int", ValueKind::Int),
+            ("int", "float", ValueKind::Float),
+            ("float", "int", ValueKind::Float),
+            ("int", "decimal", ValueKind::Decimal),
+            ("decimal", "float", ValueKind::Decimal),
+        ] {
+            assert_eq!(
+                arith_result(ArithOp::Rem, kind(left), kind(right)),
+                Some(expected),
+                "{left} % {right}"
+            );
+        }
+        // Each of these fails in both engines.
+        for (left, right) in [
+            ("string", "string"),
+            ("int", "string"),
+            ("array", "int"),
+            ("duration", "int"),
+            ("datetime", "int"),
+            ("object", "int"),
+            ("bool", "int"),
+        ] {
+            assert_eq!(
+                arith_result(ArithOp::Rem, kind(left), kind(right)),
+                None,
+                "{left} % {right}"
+            );
+        }
+        // And unlike every other operator, it is never swallowed to NONE.
+        assert!(ArithOp::Rem.can_fail());
+        assert!(!ArithOp::Rem.is_ignorable());
+        assert!(ArithOp::Add.is_ignorable());
+        assert_eq!(
+            ArithOp::Rem.failure_message(&scalar("string"), &scalar("string")),
+            "Cannot perform remainder with `string` and `string`."
+        );
+    }
+
+    #[test]
     fn a_concrete_kind_with_no_arm_is_provably_wrong() {
         // This is what `ValueKind::Other` buys: a report rather than a shrug.
         for name in ["bool", "bytes", "uuid", "regex", "none", "null", "record"] {
