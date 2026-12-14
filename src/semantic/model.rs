@@ -1725,20 +1725,28 @@ impl MergedSemanticModel {
                     // A target is judged by its root (`dragon` of `dragon.name`,
                     // `tags` of `tags[0]`): SurrealDB admits array elements and
                     // keys below an `any`, `FLEXIBLE` or literal-typed field, and
-                    // below an undefined root on the way to a defined field.
-                    // So a plain target on that way (`a` of a defined `a.b`) is
-                    // known: SurrealDB takes an object there (`SET a = { b: 1 }`).
-                    // shortcut: a typo below a closed `object` goes unreported;
-                    // judge the whole path once `FieldDef` keeps `FLEXIBLE`.
-                    // shortcut: a non-object there (`SET a = 5`) goes unreported,
-                    // until this check sees the assigned value's type.
+                    // anything below an undefined root on the way to a defined
+                    // field (`a` of `a.b`, so `SET a = { b: 1 }` is known too).
+                    // A root with no TYPE admits array elements, but no key it
+                    // does not define.
+                    // shortcut: what a typed root, or a root with a field defined
+                    // below it, refuses goes unreported (a typo below a closed
+                    // `object`, a key a literal type does not name, `SET a = 5`
+                    // with only `a.b` defined); judge the whole path and the
+                    // assigned value's type to report it.
                     let root = target_root(field);
-                    // The lookup first: only a target whose root is not
+                    let below_root = field[root.len()..].trim_start();
+                    // The lookups first: only a target whose root is not
                     // itself defined scans the table's fields.
                     let explicitly_defined = self.fields.get(table).is_some_and(|by_name| {
                         by_name
-                            .get(root)
+                            .get(field.as_str())
                             .is_some_and(|field_def| field_def.explicit)
+                            || by_name.get(root).is_some_and(|field_def| {
+                                field_def.explicit
+                                    && (field_def.type_expr.is_some()
+                                        || !below_root.starts_with('.'))
+                            })
                             || by_name.iter().any(|(name, field_def)| {
                                 field_def.explicit
                                     && name
