@@ -5836,14 +5836,14 @@ fn a_nested_set_target_is_extracted_whole() {
     assert_eq!(analysis.query_facts[0].touched_fields, vec!["name.first"]);
 }
 
-/// On a SCHEMAFULL table a nested target is known once its root field is.
+/// On a SCHEMAFULL table a nested target is judged by its root field.
 /// SurrealDB 3.3.5 accepts every write in the first `UPDATE` — keys below
 /// `any`, a `FLEXIBLE` object and a literal type, array elements (also below a
 /// field with no TYPE), a flatten (`tags…`), and a key below an undefined root
 /// on the way to a defined field — and refuses the other three: `drgon` is not
 /// defined, `tag` is not `tags`, and `nt` has no TYPE to admit a key `x`.
 #[test]
-fn a_nested_set_target_is_known_once_its_root_field_is() {
+fn a_nested_set_target_is_judged_by_its_root_field() {
     let source = "DEFINE TABLE mytable SCHEMAFULL PERMISSIONS FULL;\n\
                   DEFINE FIELD dragon ON mytable TYPE object;\n\
                   DEFINE FIELD dragon.name ON mytable TYPE string;\n\
@@ -5893,9 +5893,10 @@ fn a_nested_set_target_root_is_its_first_part_as_written() {
     assert_eq!(fields, ["`a.b`.c"]);
 }
 
-/// A single-segment target stays the bare `Ident` it always was.
+/// A single-segment target (`SET age = 29`) is extracted as its name, and
+/// infers one field of that name.
 #[test]
-fn a_plain_set_target_is_unaffected_by_the_target_shape() {
+fn a_plain_set_target_is_extracted_as_its_name() {
     let source = "UPDATE person SET age = 29;";
     let analysis =
         analyze_document(uri("plain.surql"), source, SymbolOrigin::Local).expect("analysis");
