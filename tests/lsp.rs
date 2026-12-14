@@ -5334,6 +5334,29 @@ fn a_negation_beside_or_around_a_parse_error_is_not_reported() {
     }
 }
 
+#[test]
+fn a_failure_nested_in_a_short_circuited_operand_is_not_reported() {
+    // A short-circuited right side never runs, even when the failure sits in
+    // parentheses, a call or an array. 3.3.5 and 4.0.1 answer `true`, `true`,
+    // `true`, `false` and `3`.
+    for source in [
+        r#"RETURN true || (-"a");"#,
+        r#"RETURN true || ("a" + 1);"#,
+        r#"RETURN true || math::abs(-"a");"#,
+        r#"RETURN false && [-"a"];"#,
+        "RETURN 2 + 1 ?: (true + 1);",
+    ] {
+        assert!(
+            operator_messages(source).is_empty(),
+            "`{source}` never runs its right side, got {:?}",
+            operator_messages(source)
+        );
+    }
+    // The left side always runs, nested or not.
+    assert_eq!(operator_messages(r#"RETURN (-"a") || true;"#).len(), 1);
+    assert_eq!(operator_messages(r#"RETURN ("a" + 1) ?? 2;"#).len(), 1);
+}
+
 // --- Precedence -------------------------------------------------------------
 
 #[test]

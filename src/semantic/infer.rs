@@ -1775,6 +1775,29 @@ fn prefix_type(node: Node<'_>, ctx: &TypeCtx<'_>, out: &mut Vec<Diagnostic>) -> 
     }
 }
 
+/// Collect the operands on the right of `??`, `?:`, `&&` or `||`, which may
+/// never run.
+fn short_circuited(grouped: &Grouped, chain: &Chain<'_>, unrun: bool, out: &mut Vec<usize>) {
+    match grouped {
+        Grouped::Leaf(index) => {
+            if unrun {
+                out.push(*index);
+            }
+        }
+        Grouped::Apply {
+            operator,
+            left,
+            right,
+        } => {
+            short_circuited(left, chain, unrun, out);
+            let skips = chain.operators.get(*operator).is_some_and(|operator| {
+                crate::semantic::operate::short_circuits(&operator.spelling)
+            });
+            short_circuited(right, chain, unrun || skips, out);
+        }
+    }
+}
+
 /// The type of an operand, judging it on the way when it is a prefix chain.
 fn operand_type(node: Node<'_>, ctx: &TypeCtx<'_>, out: &mut Vec<Diagnostic>) -> TypeExpr {
     if node.kind() == k::PREFIX_EXPRESSION {
@@ -1817,8 +1840,21 @@ fn check_operators(node: Node<'_>, ctx: &TypeCtx<'_>, out: &mut Vec<Diagnostic>)
         // inside it — `|test:..=-9|` once became a record id minus an int, which
         // is neither operand the author wrote.
         && !has_broken_sibling(node)
+        && let Some(chain) = flatten_chain(node, ctx.source)
     {
-        fold_from(node, ctx, out);
+        let grouped = regroup(&chain);
+        fold_chain(&grouped, &chain, ctx, out);
+        // Walk on into the operands, but not those that may never run: a
+        // failure nested in one, `true || (-"a")`, is no more provable than one
+        // the fold discarded.
+        let mut unrun = Vec::new();
+        short_circuited(&grouped, &chain, false, &mut unrun);
+        for (index, operand) in chain.operands.iter().enumerate() {
+            if !unrun.contains(&index) {
+                check_operators(*operand, ctx, out);
+            }
+        }
+        return;
     }
 
     // A prefix chain is judged from its root too. One that is an operand of a

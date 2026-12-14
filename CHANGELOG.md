@@ -24,6 +24,11 @@
   reports `%` with an operand that is not a number (`"8" % "3"`) and `-` on a
   value that is not a number (`-"a"`, `-[1, 2, 3]`), as `operator-type`.
   SurrealDB 3.3.5 and 4.0.1 reject both.
+- **`operator-type` reported a failure on a side that never runs.** A
+  failure on the right of `||`, `&&`, `??` or `?:` was left out only when it
+  was a direct operand. In parentheses, a call or an array it was still
+  reported: `RETURN true || ("a" + 1);` exited 1, and SurrealDB answers
+  `true`.
 - **`unknown-type` reported type names SurrealDB 4.0 accepts.** `DEFINE
   FIELD c ON t TYPE i8` and `… TYPE f16` failed `check` with exit 1. The
   sized number types (`i8` … `u64`, `f16` … `f64`), `bigdecimal`, `date`,
