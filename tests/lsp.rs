@@ -4090,6 +4090,24 @@ fn a_set_value_never_fits_a_declared_array() {
     }
 }
 
+#[test]
+fn a_tuple_value_declared_as_a_set_is_checked_by_member() {
+    // A tuple is an array at run time, so it converts into a set too. Both
+    // engines accept the first `LET` and refuse the second: "Expected `int` but
+    // found `'a'` when coercing element at index 1 of `set<int>`".
+    let source = "DEFINE FUNCTION fn::tu() -> [int, string] { RETURN [1, 'a']; };\n\
+                  LET $ok: set<int | string> = fn::tu();\n\
+                  LET $bad: set<int> = fn::tu();";
+    let messages: Vec<String> = diagnostics_for(source)
+        .iter()
+        .map(|d| d.message.clone())
+        .collect();
+    assert_eq!(
+        messages,
+        vec!["`$bad` is declared `set<int>` but the value is `[int, string]`.".to_string()]
+    );
+}
+
 // ---------------------------------------------------------------------------
 // Collection literal element types
 // ---------------------------------------------------------------------------
