@@ -2197,11 +2197,6 @@ fn unknown_type_diagnostic(source: &str, lines: &LineIndex, node: Node<'_>) -> O
     if names_a_foreign_argument(source, node) {
         return None;
     }
-    // A name the parser only guessed at says nothing about what the author
-    // meant, and a `parse` diagnostic already covers the region.
-    if has_error_ancestor(node) {
-        return None;
-    }
 
     let suggestion = type_name::nearest(name);
     Some(Diagnostic {
@@ -2367,7 +2362,8 @@ fn names_a_foreign_argument(source: &str, node: Node<'_>) -> bool {
 
 /// True when a `parse` diagnostic already covers this node's line.
 ///
-/// [`has_error_ancestor`] is not enough on its own, because tree-sitter can
+/// The walk never reaches a `TypeName` under an `ERROR`, because it stops at
+/// every `ERROR` node. That is not enough on its own, because tree-sitter can
 /// recover from a statement the grammar does not know into a shape that looks
 /// perfectly well-formed. `ALTER FIELD author ON comment TYPE record<person>` —
 /// a statement the grammar has no rule for — leaves an `ERROR` covering the head

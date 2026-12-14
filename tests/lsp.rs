@@ -671,6 +671,19 @@ fn reaches_a_union_and_a_sized_collection_in_a_let_annotation() {
 }
 
 #[test]
+fn judges_no_type_name_inside_a_parse_error() {
+    // `(ERROR (Keyword) (TypeName) (Int))`: the parser only guessed `flaot` is a
+    // type, and the `parse` diagnostic already covers it.
+    let source = "RETURN <flaot 1;";
+    let diagnostics = syntax_diagnostics_for(source);
+    assert!(
+        codes_of(&diagnostics).contains(&"parse".to_string()),
+        "{source} must fail to parse: {diagnostics:?}"
+    );
+    assert_eq!(unknown_type_messages(source), Vec::<String>::new());
+}
+
+#[test]
 fn stays_silent_for_a_multi_member_geometry_list_in_any_case() {
     // The first line is a real corpus file
     // (`doc_examples/surrealql/datemodel/header_geometry.surql`). The engine lexes
