@@ -25,8 +25,8 @@ inconsistencies (#23). For this server that means:
   SEQUENCE my_seq;` reported a `parse` error. `329dcec` accepts
   `[IF NOT EXISTS | OVERWRITE] <name>` and then `BATCH`, `START` and
   `TIMEOUT` in any order, as SurrealDB 3.3.5 does. SurrealDB 4.0.1 accepts
-  them only in that order, so the grammar accepts more than 4.0.1 does, but
-  rejects no form that either engine accepts.
+  them only in the order `BATCH`, `START`, `TIMEOUT`, so the grammar accepts
+  more than 4.0.1 does, but rejects no form that either engine accepts.
 - **`SYSTEM`, `RETRY` and `MAXDEPTH`** are grammar keywords, so they leave
   `OFFERS_THE_GRAMMAR_CANNOT_PARSE` in
   [`src/core/statement_shape.rs`](../src/core/statement_shape.rs); the two
