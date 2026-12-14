@@ -7090,13 +7090,19 @@ fn a_block_if_as_an_object_value_parses() {
 // SurrealDB eats one comma after every permission group and stops when no
 // `FOR` follows, so SurrealDB 3.3.5 and 4.0.1 accept a trailing comma. At
 // `329dcec` it was a `parse` error. A group that drops its `FOR` after the
-// comma is still rejected by both, so that stays a `parse` error.
+// comma is still rejected by both, so that stays a `parse` error. The four
+// statements that take `PERMISSIONS FOR` share one grammar rule.
 
 #[test]
 fn a_comma_after_the_last_permission_group_parses() {
     for source in [
         "DEFINE TABLE t PERMISSIONS FOR select FULL,;",
         "DEFINE TABLE t PERMISSIONS FOR select FULL, COMMENT \"x\";",
+        "DEFINE TABLE t; DEFINE FIELD f ON t TYPE string \
+         PERMISSIONS FOR select FULL, FOR update NONE,;",
+        "DEFINE TABLE t; ALTER TABLE t PERMISSIONS FOR select FULL,;",
+        "DEFINE TABLE t; DEFINE FIELD f ON t TYPE string; \
+         ALTER FIELD f ON t PERMISSIONS FOR select FULL,;",
     ] {
         let diagnostics = diagnostics_for(source);
         assert!(
