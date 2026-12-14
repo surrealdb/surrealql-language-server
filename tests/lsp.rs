@@ -7117,3 +7117,24 @@ fn a_comma_after_the_last_permission_group_parses() {
     ));
     assert_eq!(codes, ["parse"]);
 }
+
+/// The trailing comma sits inside `PermissionsForClause`, so the groups before
+/// it must still be read: a lost rule would give `permission-unknown`.
+#[test]
+fn the_rules_before_a_trailing_permission_comma_still_apply() {
+    let settings = ServerSettings {
+        auth_contexts: vec![AuthContext {
+            name: "member".to_string(),
+            ..AuthContext::default()
+        }],
+        active_auth_context: Some("member".to_string()),
+        ..ServerSettings::default()
+    };
+    let codes = codes_of(&diagnostics_for_with(
+        "DEFINE TABLE user SCHEMAFULL PERMISSIONS FOR select FULL, FOR create NONE,;\n\
+         DEFINE FIELD name ON user TYPE string;\n\
+         CREATE user SET name = 'a';",
+        &settings,
+    ));
+    assert_eq!(codes, ["permission-denied"]);
+}
