@@ -128,7 +128,8 @@ guard test in `tests/lsp.rs` (the *Grammar pin* section):
   it flattens a chain on *both* sides and regroups it with the engine's
   binding powers, which reproduces this grammar's tree and would correct a
   future one, and it is what judges a nested chain exactly once.
-- **Mock syntax parses.** `|test:1..4|` is a `RangeRecordId`. The
+- **Mock syntax parses as a `CREATE` target.** `CREATE |test:1..4|` is a
+  `RangeRecordId`; anywhere else it waited for the `329dcec` pin. The
   `has_broken_sibling` guard in `semantic::infer` that this shape motivated
   is kept, because the failure mode is tree-sitter's recovery rather than
   one rule.
