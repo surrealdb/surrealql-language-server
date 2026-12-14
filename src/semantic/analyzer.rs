@@ -2962,7 +2962,8 @@ fn text_of(source: &str, node: Node<'_>) -> Option<String> {
         .map(|text| text.trim().to_string())
 }
 
-/// The type payload of a `TypeClause` — `(Keyword[TYPE], <type>)` or
+/// The type payload of a `TypeClause` — `(Keyword[TYPE], <type>)`,
+/// `(Keyword[TYPE], <type>, Keyword[FLEXIBLE])` or 2.x's
 /// `(Keyword[FLEXIBLE], Keyword[TYPE], <type>)`.
 ///
 /// The payload is whichever type-bearing kind the grammar chose, which
