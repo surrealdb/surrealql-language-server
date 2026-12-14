@@ -1109,6 +1109,10 @@ impl MergedSemanticModel {
             .get(table)?
             .values()
             .filter(|field| field.name.as_str() != unknown)
+            // A typo keeps the path's depth: `dragon.inner.x` is no misspelt
+            // `dragon.name`, and `meta.x` is no misspelt `meta`. `data.suggestion`
+            // is applied as a repair, so a wrong one is worse than none.
+            .filter(|field| field.name.matches('.').count() == unknown.matches('.').count())
             .filter(|field| can_reach_near_miss_threshold(unknown, &field.name))
             .filter(|field| field.explicit)
             .map(|field| (field, jaro_winkler(unknown, &field.name)))
@@ -2080,26 +2084,41 @@ impl MergedSemanticModel {
         items
     }
 
-    /// Replaces the merged table's or field's rules with an `ALTER`'s. An
-    /// `ALTER` of a table or field that nothing defines changes nothing: the
-    /// engine rejects it, and a table or field only inferred from queries is
-    /// no definition.
+    /// Replaces the parts of the merged table or field that an `ALTER` sets.
+    /// An `ALTER` of a table or field that nothing defines changes nothing:
+    /// the engine rejects it, and a table or field only inferred from queries
+    /// is no definition.
     fn apply_permission_alter(&mut self, alter: &PermissionAlter) {
-        let permissions = match &alter.field {
-            None => self
-                .tables
-                .get_mut(&alter.table)
-                .filter(|table| table.explicit)
-                .map(|table| &mut table.permissions),
-            Some(field) => self
-                .fields
-                .get_mut(&alter.table)
-                .and_then(|fields| fields.get_mut(field))
-                .filter(|field| field.explicit)
-                .map(|field| &mut field.permissions),
-        };
-        if let Some(permissions) = permissions {
-            permissions.clone_from(&alter.permissions);
+        match &alter.field {
+            None => {
+                if let (Some(table), Some(permissions)) = (
+                    self.tables
+                        .get_mut(&alter.table)
+                        .filter(|table| table.explicit),
+                    &alter.permissions,
+                ) {
+                    table.permissions.clone_from(permissions);
+                }
+            }
+            Some(field) => {
+                let Some(field) = self
+                    .fields
+                    .get_mut(&alter.table)
+                    .and_then(|fields| fields.get_mut(field))
+                    .filter(|field| field.explicit)
+                else {
+                    return;
+                };
+                if let Some(permissions) = &alter.permissions {
+                    field.permissions.clone_from(permissions);
+                }
+                if let Some(type_expr) = &alter.type_expr {
+                    field.type_expr.clone_from(type_expr);
+                }
+                if let Some(flexible) = alter.flexible {
+                    field.flexible = flexible;
+                }
+            }
         }
     }
 
