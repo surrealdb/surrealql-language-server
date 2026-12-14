@@ -5878,7 +5878,7 @@ fn a_nested_set_target_is_judged_by_its_nearest_defined_field() {
             "Unknown field `mytable.drgon.name`. Did you mean `dragon.name`?",
             "Unknown field `mytable.dragon.nmae`. Did you mean `dragon.name`?",
             "Unknown field `mytable.o.k`.",
-            "Unknown field `mytable.dragon.inner.x`. Did you mean `dragon.name`?",
+            "Unknown field `mytable.dragon.inner.x`.",
             "Unknown field `mytable.tgas[0]`.",
         ]
     );
@@ -5929,10 +5929,7 @@ fn a_nested_set_target_is_judged_after_alter_field() {
         .collect();
     assert_eq!(
         unknown,
-        [
-            "Unknown field `t.third.x`. Did you mean `third`?",
-            "Unknown field `t.fifth.x`. Did you mean `fifth`?",
-        ]
+        ["Unknown field `t.third.x`.", "Unknown field `t.fifth.x`.",]
     );
 }
 

@@ -1109,6 +1109,10 @@ impl MergedSemanticModel {
             .get(table)?
             .values()
             .filter(|field| field.name.as_str() != unknown)
+            // A typo keeps the path's depth: `dragon.inner.x` is no misspelt
+            // `dragon.name`, and `meta.x` is no misspelt `meta`. `data.suggestion`
+            // is applied as a repair, so a wrong one is worse than none.
+            .filter(|field| field.name.matches('.').count() == unknown.matches('.').count())
             .filter(|field| can_reach_near_miss_threshold(unknown, &field.name))
             .filter(|field| field.explicit)
             .map(|field| (field, jaro_winkler(unknown, &field.name)))
