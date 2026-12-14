@@ -7052,12 +7052,12 @@ fn every_documented_index_form_parses() {
 }
 
 // ---------------------------------------------------------------------------
-// Grammar pin `329dcec` — block IF as an expression
+// Grammar pin `329dcec` — IF as an expression
 // ---------------------------------------------------------------------------
 //
 // At `cb2e6b5` a block `IF … { } ELSE { }` in expression position reported a
 // `parse` error, in a permission `WHERE` and as an object value alike. Both
-// statements below validate on SurrealDB 3.3.5 and 4.0.0.
+// block-form statements below validate on SurrealDB 3.3.5 and 4.0.0.
 
 #[test]
 fn a_block_if_in_a_permission_where_parses() {
@@ -7075,6 +7075,63 @@ fn a_block_if_in_a_permission_where_parses() {
 fn a_block_if_as_an_object_value_parses() {
     let source = "DEFINE FUNCTION fn::step($skip: bool) -> object { \
                   RETURN { first: false, acc: IF $skip { 1 } ELSE { 2 } }; };";
+    let diagnostics = diagnostics_for(source);
+    assert!(
+        diagnostics.is_empty(),
+        "got {:?}",
+        messages_of(&diagnostics)
+    );
+}
+
+// #54: the legacy `IF … THEN … END` form failed the same way at `cb2e6b5`
+// (``Invalid SurrealQL syntax near `IF TRUE THEN TRUE ELSE`.``). The first two
+// tests hold the issue's statements verbatim; the third is the `DEFAULT IF …`
+// it names without a snippet, typed so the `field-type` check runs on it too.
+// All three validate on SurrealDB 3.3.5 and 4.0.1.
+
+#[test]
+fn a_legacy_if_in_a_permission_where_parses() {
+    let source = r#"
+DEFINE TABLE mytable SCHEMAFULL
+PERMISSIONS
+    FOR select WHERE
+        IF TRUE THEN
+            TRUE
+        ELSE
+            FALSE
+        END;
+"#;
+    let diagnostics = diagnostics_for(source);
+    assert!(
+        diagnostics.is_empty(),
+        "got {:?}",
+        messages_of(&diagnostics)
+    );
+}
+
+#[test]
+fn a_legacy_if_as_a_content_object_value_parses() {
+    let source = r#"
+CREATE mytable:ulid() CONTENT {
+    action: IF TRUE THEN {
+        to: 1,
+    } ELSE {
+        to: 2,
+    } END
+};
+"#;
+    let diagnostics = diagnostics_for(source);
+    assert!(
+        diagnostics.is_empty(),
+        "got {:?}",
+        messages_of(&diagnostics)
+    );
+}
+
+#[test]
+fn a_legacy_if_as_a_field_default_parses() {
+    let source = "DEFINE TABLE mytable SCHEMAFULL;\n\
+                  DEFINE FIELD f ON mytable TYPE int DEFAULT IF TRUE THEN 1 ELSE 2 END;";
     let diagnostics = diagnostics_for(source);
     assert!(
         diagnostics.is_empty(),
