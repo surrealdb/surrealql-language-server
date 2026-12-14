@@ -4177,7 +4177,8 @@ fn an_array_fits_a_set_in_every_checked_position() {
         RETURN fn::f([2, 1, 1]);\n\
         RETURN fn::b([2, 1, 2]);\n\
         RETURN set::add([1, 2], 3);\n\
-        RETURN set::union([1, 2], [2, 3]);";
+        RETURN set::union([1, 2], [2, 3]);\n\
+        RETURN {1, 2}.union([2, 'x']);";
     let messages: Vec<String> = diagnostics_for(source)
         .iter()
         .map(|d| d.message.clone())
