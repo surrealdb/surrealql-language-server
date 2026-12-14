@@ -46,7 +46,7 @@ The plan is complete when all of these statements are true:
 
 1. Make sure that the branch is `perf/lsp-latency-fixes`.
 2. Make sure that `git status` reports a clean tree.
-3. Clone the grammar at the pinned reference `329dcec0a057e4bc25d71e2c97e16c391573ecb0`.
+3. Clone the grammar at the pinned reference `485bf895dcdc0f0f8e7f829cff8dda5d64e5724b`.
 4. Set `TREE_SITTER_SURREALQL_DIR` to the grammar directory for every `cargo` command.
 5. Make sure that a SurrealDB checkout is at `../surrealdb`, or set `SURREALDB_DIR`.
    - NOTE: Without this checkout the corpus sweep prints `skipping` and proves nothing.

@@ -7082,3 +7082,59 @@ fn a_block_if_as_an_object_value_parses() {
         messages_of(&diagnostics)
     );
 }
+
+// ---------------------------------------------------------------------------
+// Grammar pin `485bf89` — a comma after the last permission group
+// ---------------------------------------------------------------------------
+//
+// SurrealDB eats one comma after every permission group and stops when no
+// `FOR` follows, so SurrealDB 3.3.5 and 4.0.1 accept a trailing comma. At
+// `329dcec` it was a `parse` error. A group that drops its `FOR` after the
+// comma is still rejected by both, so that stays a `parse` error. The four
+// statements that take `PERMISSIONS FOR` share one grammar rule.
+
+#[test]
+fn a_comma_after_the_last_permission_group_parses() {
+    for source in [
+        "DEFINE TABLE t PERMISSIONS FOR select FULL,;",
+        "DEFINE TABLE t PERMISSIONS FOR select FULL, COMMENT \"x\";",
+        "DEFINE TABLE t; DEFINE FIELD f ON t TYPE string \
+         PERMISSIONS FOR select FULL, FOR update NONE,;",
+        "DEFINE TABLE t; ALTER TABLE t PERMISSIONS FOR select FULL,;",
+        "DEFINE TABLE t; DEFINE FIELD f ON t TYPE string; \
+         ALTER FIELD f ON t PERMISSIONS FOR select FULL,;",
+    ] {
+        let diagnostics = diagnostics_for(source);
+        assert!(
+            diagnostics.is_empty(),
+            "`{source}` got {:?}",
+            messages_of(&diagnostics)
+        );
+    }
+
+    let codes = codes_of(&diagnostics_for(
+        "DEFINE TABLE t PERMISSIONS FOR select FULL, create WHERE true;",
+    ));
+    assert_eq!(codes, ["parse"]);
+}
+
+/// The trailing comma sits inside `PermissionsForClause`, so the groups before
+/// it must still be read: a lost rule would give `permission-unknown`.
+#[test]
+fn the_rules_before_a_trailing_permission_comma_still_apply() {
+    let settings = ServerSettings {
+        auth_contexts: vec![AuthContext {
+            name: "member".to_string(),
+            ..AuthContext::default()
+        }],
+        active_auth_context: Some("member".to_string()),
+        ..ServerSettings::default()
+    };
+    let codes = codes_of(&diagnostics_for_with(
+        "DEFINE TABLE user SCHEMAFULL PERMISSIONS FOR select FULL, FOR create NONE,;\n\
+         DEFINE FIELD name ON user TYPE string;\n\
+         CREATE user SET name = 'a';",
+        &settings,
+    ));
+    assert_eq!(codes, ["permission-denied"]);
+}
