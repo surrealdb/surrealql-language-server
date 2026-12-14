@@ -1735,9 +1735,9 @@ fn fold_chain(
 /// `contains_parse_error` only looks inside a subtree. A construct the grammar
 /// cannot parse at all can leave a well-formed-looking fragment flanked by
 /// `ERROR` nodes, and that fragment's operands are an artefact of the failure.
-/// The case that motivated it — mock syntax, `|test:1..4|` — now parses, but
-/// the failure mode is a property of tree-sitter's recovery, not of one rule,
-/// so the guard stays.
+/// The case that motivated it — mock syntax, `|test:1..4|`, outside a `CREATE`
+/// target — parses since grammar `329dcec`, but the failure mode is a property
+/// of tree-sitter's recovery, not of one rule, so the guard stays.
 fn has_broken_sibling(node: Node<'_>) -> bool {
     [node.prev_named_sibling(), node.next_named_sibling()]
         .into_iter()

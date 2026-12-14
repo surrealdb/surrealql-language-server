@@ -128,7 +128,8 @@ guard test in `tests/lsp.rs` (the *Grammar pin* section):
   it flattens a chain on *both* sides and regroups it with the engine's
   binding powers, which reproduces this grammar's tree and would correct a
   future one, and it is what judges a nested chain exactly once.
-- **Mock syntax parses.** `|test:1..4|` is a `RangeRecordId`. The
+- **Mock syntax parses as a `CREATE` target.** `CREATE |test:1..4|` is a
+  `RangeRecordId`; anywhere else it waited for the `329dcec` pin. The
   `has_broken_sibling` guard in `semantic::infer` that this shape motivated
   is kept, because the failure mode is tree-sitter's recovery rather than
   one rule.
@@ -216,4 +217,5 @@ The false `parse` diagnostics in the open list above are the ones
 [`AGENTS.md`](../AGENTS.md) tells agents to leave alone, and
 `the_known_grammar_gaps_still_fail_to_parse` pins them the other way: a
 pin move that fixes one fails it until the entry moves to that pin's
-*Fixed by* section, here and in `AGENTS.md`.
+*Fixed by* section here, leaves `AGENTS.md`, and its source moves to that
+pin's *Grammar pin* section of `tests/lsp.rs`.
