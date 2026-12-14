@@ -6783,6 +6783,11 @@ fn what_cannot_be_read_is_left_out_rather_than_guessed() {
         closure_binding_type("LET $f = |$x: int | float| $x;", "$f"),
         TypeExpr::Unknown
     );
+    // The bracketed spelling both engines accept parses and is typed in full.
+    assert_eq!(
+        closure_binding_type("LET $f = |$x: <int | float>| $x;", "$f").to_string(),
+        "|$x: int | float| -> int | float"
+    );
 }
 
 #[test]
