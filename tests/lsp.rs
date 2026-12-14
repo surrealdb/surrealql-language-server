@@ -7103,9 +7103,10 @@ fn a_comma_between_permission_groups_parses() {
         "got {:?}",
         messages_of(&diagnostics)
     );
+}
 
-    let codes = codes_of(&diagnostics_for(
-        "DEFINE TABLE user PERMISSIONS FOR select FULL, create WHERE id = $auth;",
-    ));
-    assert_eq!(codes, ["parse"]);
+#[test]
+fn a_permission_group_after_a_comma_needs_its_own_for() {
+    let source = "DEFINE TABLE user PERMISSIONS FOR select FULL, create WHERE id = $auth;";
+    assert_eq!(codes_of(&diagnostics_for(source)), ["parse"], "{source}");
 }
