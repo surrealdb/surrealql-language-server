@@ -7086,7 +7086,8 @@ fn a_block_if_as_an_object_value_parses() {
 // #54: the legacy `IF … THEN … END` form failed the same way at `cb2e6b5`
 // (``Invalid SurrealQL syntax near `IF TRUE THEN TRUE ELSE`.``). The first two
 // tests hold the issue's statements verbatim; the third is the `DEFAULT IF …`
-// it names without a snippet. All three validate on SurrealDB 3.3.5 and 4.0.1.
+// it names without a snippet, typed so the `field-type` check runs on it too.
+// All three validate on SurrealDB 3.3.5 and 4.0.1.
 
 #[test]
 fn a_legacy_if_in_a_permission_where_parses() {
@@ -7130,7 +7131,7 @@ CREATE mytable:ulid() CONTENT {
 #[test]
 fn a_legacy_if_as_a_field_default_parses() {
     let source = "DEFINE TABLE mytable SCHEMAFULL;\n\
-                  DEFINE FIELD f ON mytable DEFAULT IF TRUE THEN 1 ELSE 2 END;";
+                  DEFINE FIELD f ON mytable TYPE int DEFAULT IF TRUE THEN 1 ELSE 2 END;";
     let diagnostics = diagnostics_for(source);
     assert!(
         diagnostics.is_empty(),
