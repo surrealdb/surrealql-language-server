@@ -1677,11 +1677,7 @@ fn fold_chain(
             let node = *chain.operands.get(*index)?;
             // A prefix operand is judged here, where a short-circuited right side
             // reports into the discarded list, and not by the walk.
-            let ty = if node.kind() == k::PREFIX_EXPRESSION {
-                prefix_type(node, ctx, out)
-            } else {
-                infer_expr_type(node, ctx)
-            };
+            let ty = operand_type(node, ctx, out);
             let kind = value_kind(&ty)?;
             Some(Folded {
                 ty,
@@ -1723,7 +1719,12 @@ fn fold_chain(
                     end: right.end,
                 }),
                 None => {
-                    if arith.can_fail() {
+                    let swallowed = arith.is_ignorable()
+                        && chain
+                            .operands
+                            .first()
+                            .is_some_and(|node| in_grouped_projection(*node));
+                    if arith.can_fail() && !swallowed {
                         out.push(diagnostic(
                             ctx.lines.range(ctx.source, left.start, right.end),
                             codes::OPERATOR_TYPE,
@@ -1758,28 +1759,82 @@ fn prefix_type(node: Node<'_>, ctx: &TypeCtx<'_>, out: &mut Vec<Diagnostic>) -> 
         return TypeExpr::Unknown;
     };
     // `- -$x` nests, and the inner sign is judged on the way.
-    let ty = if operand.kind() == k::PREFIX_EXPRESSION {
-        prefix_type(*operand, ctx, out)
-    } else {
-        infer_expr_type(*operand, ctx)
-    };
+    let ty = operand_type(*operand, ctx, out);
     match k::text_of(ctx.source, *operator) {
         Some("!") => TypeExpr::Scalar("bool".to_string()),
         Some("+") => ty,
         Some("-") => match value_kind(&ty) {
             Some(kind) if kind.is_number() => kind.as_type(),
             Some(_) => {
-                out.push(diagnostic(
-                    ctx.lines
-                        .range(ctx.source, node.start_byte(), node.end_byte()),
-                    codes::OPERATOR_TYPE,
-                    format!("Cannot negate the value `{ty}`."),
-                ));
+                // `TryNeg` is ignorable, like the arithmetic failures.
+                if !in_grouped_projection(node) {
+                    out.push(diagnostic(
+                        ctx.lines
+                            .range(ctx.source, node.start_byte(), node.end_byte()),
+                        codes::OPERATOR_TYPE,
+                        format!("Cannot negate the value `{ty}`."),
+                    ));
+                }
                 TypeExpr::Unknown
             }
             None => TypeExpr::Unknown,
         },
         _ => TypeExpr::Unknown,
+    }
+}
+
+/// True when `node` sits in the projection of a `SELECT … GROUP`.
+///
+/// The engine evaluates an ignorable failure there to NONE
+/// ([`ArithOp::is_ignorable`](crate::semantic::operate::ArithOp::is_ignorable)):
+/// `SELECT math::sum(-"a") AS s FROM t GROUP ALL` answers `0`, and
+/// `SELECT "a" + 1 AS s FROM t GROUP ALL` answers NONE, in 3.3.5 and 4.0.1. A
+/// `WHERE` runs before grouping and still fails. A subquery in the projection
+/// counts too: 3.3.5 swallows its failure and 4.0.1 does not, so silence is
+/// the side that is right on both.
+fn in_grouped_projection(node: Node<'_>) -> bool {
+    let mut child = node;
+    while let Some(parent) = child.parent() {
+        if child.kind() == k::FIELDS
+            && parent.kind() == k::SELECT_STATEMENT
+            && k::find_child(parent, k::GROUP_CLAUSE).is_some()
+        {
+            return true;
+        }
+        child = parent;
+    }
+    false
+}
+
+/// Collect the operands on the right of `??`, `?:`, `&&` or `||`, which may
+/// never run.
+fn short_circuited(grouped: &Grouped, chain: &Chain<'_>, unrun: bool, out: &mut Vec<usize>) {
+    match grouped {
+        Grouped::Leaf(index) => {
+            if unrun {
+                out.push(*index);
+            }
+        }
+        Grouped::Apply {
+            operator,
+            left,
+            right,
+        } => {
+            short_circuited(left, chain, unrun, out);
+            let skips = chain.operators.get(*operator).is_some_and(|operator| {
+                crate::semantic::operate::short_circuits(&operator.spelling)
+            });
+            short_circuited(right, chain, unrun || skips, out);
+        }
+    }
+}
+
+/// The type of an operand, judging it on the way when it is a prefix chain.
+fn operand_type(node: Node<'_>, ctx: &TypeCtx<'_>, out: &mut Vec<Diagnostic>) -> TypeExpr {
+    if node.kind() == k::PREFIX_EXPRESSION {
+        prefix_type(node, ctx, out)
+    } else {
+        infer_expr_type(node, ctx)
     }
 }
 
@@ -1816,8 +1871,21 @@ fn check_operators(node: Node<'_>, ctx: &TypeCtx<'_>, out: &mut Vec<Diagnostic>)
         // inside it — `|test:..=-9|` once became a record id minus an int, which
         // is neither operand the author wrote.
         && !has_broken_sibling(node)
+        && let Some(chain) = flatten_chain(node, ctx.source)
     {
-        fold_from(node, ctx, out);
+        let grouped = regroup(&chain);
+        fold_chain(&grouped, &chain, ctx, out);
+        // Walk on into the operands, but not those that may never run: a
+        // failure nested in one, `true || (-"a")`, is no more provable than one
+        // the fold discarded.
+        let mut unrun = Vec::new();
+        short_circuited(&grouped, &chain, false, &mut unrun);
+        for (index, operand) in chain.operands.iter().enumerate() {
+            if !unrun.contains(&index) {
+                check_operators(*operand, ctx, out);
+            }
+        }
+        return;
     }
 
     // A prefix chain is judged from its root too. One that is an operand of a

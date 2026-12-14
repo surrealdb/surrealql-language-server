@@ -123,6 +123,15 @@ impl ArithOp {
         !matches!(self, Self::Div)
     }
 
+    /// True when a failure may evaluate to NONE rather than abort the query.
+    ///
+    /// `Error::is_ignorable` (`expr/error.rs`, 3.3.5 and 4.0.1) lists `TryAdd`,
+    /// `TrySub`, `TryMul`, `TryDiv`, `TryPow` and `TryNeg`, and leaves `TryRem`
+    /// out on purpose: `"8" % "3"` fails even where `"a" + 1` is NONE.
+    pub fn is_ignorable(self) -> bool {
+        !matches!(self, Self::Rem)
+    }
+
     /// The engine's own wording for a failure of this operator.
     ///
     /// `Error::TryAdd` and friends live at `err/mod.rs:647-673`. Note that
@@ -494,6 +503,50 @@ mod tests {
         }
         assert!(!ArithOp::Div.can_fail());
         assert!(ArithOp::Add.can_fail());
+    }
+
+    #[test]
+    fn remainder_takes_two_numbers_only() {
+        // `TryRem` has one arm, two numbers, promoted by the same macro as `+`.
+        // 3.3.5 and 4.0.1 answer `[8 % 3, 8 % 3.5, 8 % 3dec]` as int, float,
+        // decimal.
+        for (left, right, expected) in [
+            ("int", "int", ValueKind::Int),
+            ("int", "float", ValueKind::Float),
+            ("float", "int", ValueKind::Float),
+            ("int", "decimal", ValueKind::Decimal),
+            ("decimal", "float", ValueKind::Decimal),
+        ] {
+            assert_eq!(
+                arith_result(ArithOp::Rem, kind(left), kind(right)),
+                Some(expected),
+                "{left} % {right}"
+            );
+        }
+        // Each of these fails in both engines.
+        for (left, right) in [
+            ("string", "string"),
+            ("int", "string"),
+            ("array", "int"),
+            ("duration", "int"),
+            ("datetime", "int"),
+            ("object", "int"),
+            ("bool", "int"),
+        ] {
+            assert_eq!(
+                arith_result(ArithOp::Rem, kind(left), kind(right)),
+                None,
+                "{left} % {right}"
+            );
+        }
+        // And unlike every other operator, it is never swallowed to NONE.
+        assert!(ArithOp::Rem.can_fail());
+        assert!(!ArithOp::Rem.is_ignorable());
+        assert!(ArithOp::Add.is_ignorable());
+        assert_eq!(
+            ArithOp::Rem.failure_message(&scalar("string"), &scalar("string")),
+            "Cannot perform remainder with `string` and `string`."
+        );
     }
 
     #[test]
