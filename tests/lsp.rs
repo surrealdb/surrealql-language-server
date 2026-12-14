@@ -5802,45 +5802,101 @@ fn disabling_permission_analysis_removes_permission_diagnostics() {
 }
 
 // ──────────────────────────────────────────────────────────────────────
-// Nested `SET` targets (`SET name.first = …`)
+// Nested `SET` targets (`SET name.first = …`) — #56
 // ──────────────────────────────────────────────────────────────────────
+//
+// Before grammar `329dcec` a `SET` target was a single `Ident`, so a nested
+// one reported ``Invalid SurrealQL syntax near `.name`.`` on SurrealQL that
+// SurrealDB 3.3.5 runs.
 
-/// `FieldAssignment` at the pinned grammar revision takes a single `Ident`, so
-/// a nested target does not parse — see `docs/grammar-gaps.md`. The analyzer
-/// reads both shapes, so this test asserts the outcome for whichever grammar
-/// it is built against, and starts enforcing the fixed behaviour by itself the
-/// moment the pin moves.
 #[test]
-fn a_nested_set_target_is_extracted_whole_once_the_grammar_parses_it() {
+fn the_nested_set_targets_from_issue_56_parse() {
+    for source in [
+        // The issue's reproduction, verbatim.
+        "LET $r = (CREATE ONLY mytable CONTENT {\n    dragon: {\n        name: \"Smaug\"\n    }\n}).id;\n\nUPDATE $r SET dragon.name = \"Fatalis\";",
+        "CREATE person SET name.first = 'John';",
+    ] {
+        let codes = codes_of(&diagnostics_for(source));
+        assert!(!codes.contains(&"parse".to_string()), "{source}: {codes:?}");
+    }
+}
+
+/// The target is kept whole, not truncated to its first segment.
+#[test]
+fn a_nested_set_target_is_extracted_whole() {
     let source = "UPDATE person SET name.first = 'Jane';";
     let analysis =
         analyze_document(uri("nested.surql"), source, SymbolOrigin::Local).expect("analysis");
 
-    if !analysis.syntax_diagnostics.is_empty() {
-        // Pinned grammar: the known gap. Pin the shape of the gap itself so
-        // this cannot quietly become a different failure.
-        assert!(
-            analysis
-                .syntax_diagnostics
-                .iter()
-                .any(|diagnostic| diagnostic.message.contains(".first")),
-            "the only expected parse failure here is the nested target: {:?}",
-            analysis.syntax_diagnostics
-        );
-        return;
-    }
-
-    let touched = &analysis.query_facts[0].touched_fields;
     assert!(
-        touched.contains(&"name.first".to_string()),
-        "the target must be kept whole, not truncated to `name`: {touched:?}"
+        analysis.syntax_diagnostics.is_empty(),
+        "{:?}",
+        analysis.syntax_diagnostics
+    );
+    assert_eq!(analysis.query_facts[0].touched_fields, vec!["name.first"]);
+}
+
+/// On a SCHEMAFULL table a nested target is judged by its root field.
+/// SurrealDB 3.3.5 accepts every write in the first `UPDATE` — keys below
+/// `any`, a `FLEXIBLE` object and a literal type, array elements (also below a
+/// field with no TYPE), a flatten (`tags…`), and a key below an undefined root
+/// on the way to a defined field — and refuses the other three: `drgon` is not
+/// defined, `tag` is not `tags`, and `nt` has no TYPE to admit a key `x`.
+#[test]
+fn a_nested_set_target_is_judged_by_its_root_field() {
+    let source = "DEFINE TABLE mytable SCHEMAFULL PERMISSIONS FULL;\n\
+                  DEFINE FIELD dragon ON mytable TYPE object;\n\
+                  DEFINE FIELD dragon.name ON mytable TYPE string;\n\
+                  DEFINE FIELD data ON mytable TYPE any;\n\
+                  DEFINE FIELD meta ON mytable TYPE object FLEXIBLE;\n\
+                  DEFINE FIELD lit ON mytable TYPE { first: string };\n\
+                  DEFINE FIELD tags ON mytable TYPE array<string>;\n\
+                  DEFINE FIELD a.b ON mytable TYPE option<int>;\n\
+                  DEFINE FIELD nt ON mytable;\n\
+                  UPDATE mytable SET dragon.name = 'Fatalis', data.x = 1, \
+                  meta.colour = 'red', lit.first = 'b', tags[0] = 'a', tags… = 'b', a.c = 1, \
+                  nt[0] = 1;\n\
+                  UPDATE mytable SET drgon.name = 'Fatalis';\n\
+                  UPDATE mytable SET tag.x = 'a';\n\
+                  UPDATE mytable SET nt.x = 1;";
+    let diagnostics = diagnostics_for(source);
+    let unknown: Vec<_> = diagnostics
+        .iter()
+        .filter(|d| codes_of(std::slice::from_ref(d)) == ["unknown-field"])
+        .map(|d| d.message.as_str())
+        .collect();
+    assert_eq!(
+        unknown,
+        [
+            "Unknown field `mytable.drgon.name`. Did you mean `dragon.name`?",
+            "Unknown field `mytable.tag.x`. Did you mean `tags.x`?",
+            "Unknown field `mytable.nt.x`.",
+        ]
     );
 }
 
-/// A plain single-identifier target must keep working under both grammars —
-/// the fixed one wraps it in an `Idiom`, which must not change what is read.
+/// The root is the target's first part as written: a quoted part keeps its
+/// dots, and space before a `.` is not in it. SurrealDB 3.3.5 accepts the
+/// first write and refuses the second (``Found field '`a.b`'``).
 #[test]
-fn a_plain_set_target_is_unaffected_by_the_target_shape() {
+fn a_nested_set_target_root_is_its_first_part_as_written() {
+    let source = "DEFINE TABLE t SCHEMAFULL PERMISSIONS FULL;\n\
+                  DEFINE FIELD meta ON t TYPE object FLEXIBLE;\n\
+                  DEFINE FIELD `a.x` ON t TYPE option<int>;\n\
+                  UPDATE t SET meta . size = 'L';\n\
+                  UPDATE t SET `a.b`.c = 1;";
+    let fields: Vec<_> = diagnostics_for(source)
+        .into_iter()
+        .filter(|d| codes_of(std::slice::from_ref(d)) == ["unknown-field"])
+        .filter_map(|d| d.data?.get("field")?.as_str().map(str::to_string))
+        .collect();
+    assert_eq!(fields, ["`a.b`.c"]);
+}
+
+/// A single-segment target (`SET age = 29`) is extracted as its name, and
+/// infers one field of that name.
+#[test]
+fn a_plain_set_target_is_extracted_as_its_name() {
     let source = "UPDATE person SET age = 29;";
     let analysis =
         analyze_document(uri("plain.surql"), source, SymbolOrigin::Local).expect("analysis");
@@ -5852,6 +5908,18 @@ fn a_plain_set_target_is_unaffected_by_the_target_shape() {
     assert_eq!(analysis.query_facts[0].touched_fields, vec!["age"]);
     assert_eq!(analysis.fields.len(), 1);
     assert_eq!(analysis.fields[0].name, "age");
+}
+
+/// A plain target with a field defined below it (`a` of `a.b`) is known:
+/// SurrealDB 3.3.5 accepts `SET a = { b: 1 }`. (It refuses `SET a = 5`, which
+/// this check cannot tell apart without the value's type.)
+#[test]
+fn a_plain_set_target_is_known_on_the_way_to_a_defined_field() {
+    let source = "DEFINE TABLE t SCHEMAFULL PERMISSIONS FULL;\n\
+                  DEFINE FIELD a.b ON t TYPE option<int>;\n\
+                  UPDATE t SET a = { b: 1 };";
+    let codes = codes_of(&diagnostics_for(source));
+    assert!(!codes.contains(&"unknown-field".to_string()), "{codes:?}");
 }
 
 // ---------------------------------------------------------------------------

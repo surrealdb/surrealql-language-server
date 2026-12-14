@@ -1101,22 +1101,31 @@ impl MergedSemanticModel {
     }
 
     /// Nearest explicitly defined field on `table` — the unknown-field
-    /// "did you mean" candidate.
-    fn find_nearest_explicit_field(&self, table: &str, unknown: &str) -> Option<&FieldDef> {
+    /// "did you mean" candidate — matching `unknown` against `key` of each
+    /// field's name.
+    fn find_nearest_explicit_field(
+        &self,
+        table: &str,
+        unknown: &str,
+        key: fn(&str) -> &str,
+    ) -> Option<&FieldDef> {
         // Only this table's fields rather than a filter over every field in
         // the workspace — the same reason `fields_for_table` reads the group.
         self.fields
             .get(table)?
             .values()
-            .filter(|field| field.name.as_str() != unknown)
-            .filter(|field| can_reach_near_miss_threshold(unknown, &field.name))
+            .filter(|field| key(&field.name) != unknown)
+            .filter(|field| can_reach_near_miss_threshold(unknown, key(&field.name)))
             .filter(|field| field.explicit)
-            .map(|field| (field, jaro_winkler(unknown, &field.name)))
+            .map(|field| (field, jaro_winkler(unknown, key(&field.name))))
             .filter(|(_, score)| *score > NEAR_MISS_THRESHOLD)
+            // A tie goes to the name that sorts first (`dragon` before
+            // `dragon.name`), so the answer does not depend on hash order.
             .max_by(|left, right| {
                 left.1
                     .partial_cmp(&right.1)
                     .unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| right.0.name.cmp(&left.0.name))
             })
             .map(|(field, _)| field)
     }
@@ -1721,11 +1730,39 @@ impl MergedSemanticModel {
                     // under scrutiny *infers* a field def for every
                     // name it assigns, so only an explicit definition
                     // counts as "known" on a closed schema.
-                    let explicitly_defined = self
-                        .fields
-                        .get(table)
-                        .and_then(|by_name| by_name.get(field.as_str()))
-                        .is_some_and(|field_def| field_def.explicit);
+                    //
+                    // A target is judged by its root (`dragon` of `dragon.name`,
+                    // `tags` of `tags[0]`): SurrealDB admits array elements and
+                    // keys below an `any`, `FLEXIBLE` or literal-typed field, and
+                    // anything below an undefined root on the way to a defined
+                    // field (`a` of `a.b`, so `SET a = { b: 1 }` is known too).
+                    // A root with no TYPE admits array elements, but no key it
+                    // does not define.
+                    // shortcut: what a typed root, or a root with a field defined
+                    // below it, refuses goes unreported (a typo below a closed
+                    // `object`, a key a literal type does not name, `SET a = 5`
+                    // with only `a.b` defined); judge the whole path and the
+                    // assigned value's type to report it.
+                    let root = target_root(field);
+                    let below_root = field[root.len()..].trim_start();
+                    // The lookups first: only a target whose root is not
+                    // itself defined scans the table's fields.
+                    let explicitly_defined = self.fields.get(table).is_some_and(|by_name| {
+                        by_name
+                            .get(field.as_str())
+                            .is_some_and(|field_def| field_def.explicit)
+                            || by_name.get(root).is_some_and(|field_def| {
+                                field_def.explicit
+                                    && (field_def.type_expr.is_some()
+                                        || !below_root.starts_with('.'))
+                            })
+                            || by_name.iter().any(|(name, field_def)| {
+                                field_def.explicit
+                                    && name
+                                        .strip_prefix(root)
+                                        .is_some_and(|rest| rest.starts_with(['.', '[']))
+                            })
+                    });
                     if !explicitly_defined {
                         let range = range_for_name(&fact.field_refs, field, fact.location.range);
                         diagnostics.push(self.unknown_field_diagnostic(table, field, range));
@@ -1774,19 +1811,26 @@ impl MergedSemanticModel {
     }
 
     fn unknown_field_diagnostic(&self, table: &str, field: &str, range: Range) -> Diagnostic {
-        let suggestion = self.find_nearest_explicit_field(table, field);
-        let message = match suggestion {
-            Some(candidate) => format!(
-                "Unknown field `{table}.{field}`. Did you mean `{}`?",
-                candidate.name
-            ),
+        // A nested target's typo is in its root (`drgon` of `drgon.name`):
+        // match the root against the roots of defined fields, keep the rest.
+        let root = target_root(field);
+        let rest = &field[root.len()..];
+        let suggestion = if rest.is_empty() {
+            self.find_nearest_explicit_field(table, field, |name| name)
+                .map(|candidate| (candidate, candidate.name.clone()))
+        } else {
+            self.find_nearest_explicit_field(table, root, target_root)
+                .map(|candidate| (candidate, format!("{}{rest}", target_root(&candidate.name))))
+        };
+        let message = match &suggestion {
+            Some((_, name)) => format!("Unknown field `{table}.{field}`. Did you mean `{name}`?"),
             None => format!("Unknown field `{table}.{field}`."),
         };
-        let data = match suggestion {
-            Some(candidate) => serde_json::json!({
+        let data = match &suggestion {
+            Some((_, name)) => serde_json::json!({
                 "table": table,
                 "field": field,
-                "suggestion": candidate.name,
+                "suggestion": name,
             }),
             None => serde_json::json!({ "table": table, "field": field }),
         };
@@ -1797,7 +1841,7 @@ impl MergedSemanticModel {
             source: Some("surreal-language-server".to_string()),
             message,
             data: Some(data),
-            related_information: suggestion.map(|candidate| {
+            related_information: suggestion.map(|(candidate, _)| {
                 vec![DiagnosticRelatedInformation {
                     location: candidate.location.clone(),
                     message: format!("`{}` is defined here.", candidate.name),
@@ -2235,6 +2279,19 @@ fn is_plural_variant(left: &str, right: &str) -> bool {
     let left = left.to_ascii_lowercase();
     let right = right.to_ascii_lowercase();
     is_plural_of(&left, &right) || is_plural_of(&right, &left)
+}
+
+/// The first part of a `SET` target, as the grammar's first `Ident` reads it:
+/// `dragon` of `dragon.name`, `tags` of `tags[0]` and of `tags…` (the
+/// one-character flatten). A quoted part keeps its dots (`` `a.b` `` of
+/// `` `a.b`.c ``), and space before the next part is not in it.
+fn target_root(path: &str) -> &str {
+    let end = match path.chars().next() {
+        Some('`') => path[1..].find('`').map(|at| at + 2),
+        Some('⟨') => path.find('⟩').map(|at| at + '⟩'.len_utf8()),
+        _ => path.find(['.', '[', '…']),
+    };
+    end.map_or(path, |end| &path[..end]).trim_end()
 }
 
 /// Tight token range for `name`, falling back to the statement range
