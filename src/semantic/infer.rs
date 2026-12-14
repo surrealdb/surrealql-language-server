@@ -1677,11 +1677,7 @@ fn fold_chain(
             let node = *chain.operands.get(*index)?;
             // A prefix operand is judged here, where a short-circuited right side
             // reports into the discarded list, and not by the walk.
-            let ty = if node.kind() == k::PREFIX_EXPRESSION {
-                prefix_type(node, ctx, out)
-            } else {
-                infer_expr_type(node, ctx)
-            };
+            let ty = operand_type(node, ctx, out);
             let kind = value_kind(&ty)?;
             Some(Folded {
                 ty,
@@ -1758,11 +1754,7 @@ fn prefix_type(node: Node<'_>, ctx: &TypeCtx<'_>, out: &mut Vec<Diagnostic>) -> 
         return TypeExpr::Unknown;
     };
     // `- -$x` nests, and the inner sign is judged on the way.
-    let ty = if operand.kind() == k::PREFIX_EXPRESSION {
-        prefix_type(*operand, ctx, out)
-    } else {
-        infer_expr_type(*operand, ctx)
-    };
+    let ty = operand_type(*operand, ctx, out);
     match k::text_of(ctx.source, *operator) {
         Some("!") => TypeExpr::Scalar("bool".to_string()),
         Some("+") => ty,
@@ -1780,6 +1772,15 @@ fn prefix_type(node: Node<'_>, ctx: &TypeCtx<'_>, out: &mut Vec<Diagnostic>) -> 
             None => TypeExpr::Unknown,
         },
         _ => TypeExpr::Unknown,
+    }
+}
+
+/// The type of an operand, judging it on the way when it is a prefix chain.
+fn operand_type(node: Node<'_>, ctx: &TypeCtx<'_>, out: &mut Vec<Diagnostic>) -> TypeExpr {
+    if node.kind() == k::PREFIX_EXPRESSION {
+        prefix_type(node, ctx, out)
+    } else {
+        infer_expr_type(node, ctx)
     }
 }
 
