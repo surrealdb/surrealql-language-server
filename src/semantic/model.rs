@@ -1734,13 +1734,18 @@ impl MergedSemanticModel {
                     // until this check sees the assigned value's type.
                     // `…` is the grammar's one-character flatten (`tags…`).
                     let root = field.split(['.', '[', '…']).next().unwrap_or(field);
+                    // The lookup first: only a target whose root is not
+                    // itself defined scans the table's fields.
                     let explicitly_defined = self.fields.get(table).is_some_and(|by_name| {
-                        by_name.iter().any(|(name, field_def)| {
-                            field_def.explicit
-                                && name.strip_prefix(root).is_some_and(|rest| {
-                                    rest.is_empty() || rest.starts_with(['.', '['])
-                                })
-                        })
+                        by_name
+                            .get(root)
+                            .is_some_and(|field_def| field_def.explicit)
+                            || by_name.iter().any(|(name, field_def)| {
+                                field_def.explicit
+                                    && name
+                                        .strip_prefix(root)
+                                        .is_some_and(|rest| rest.starts_with(['.', '[']))
+                            })
                     });
                     if !explicitly_defined {
                         let range = range_for_name(&fact.field_refs, field, fact.location.range);
