@@ -1732,8 +1732,7 @@ impl MergedSemanticModel {
                     // judge the whole path once `FieldDef` keeps `FLEXIBLE`.
                     // shortcut: a non-object there (`SET a = 5`) goes unreported,
                     // until this check sees the assigned value's type.
-                    // `…` is the grammar's one-character flatten (`tags…`).
-                    let root = field.split(['.', '[', '…']).next().unwrap_or(field);
+                    let root = target_root(field);
                     // The lookup first: only a target whose root is not
                     // itself defined scans the table's fields.
                     let explicitly_defined = self.fields.get(table).is_some_and(|by_name| {
@@ -2256,6 +2255,19 @@ fn is_plural_variant(left: &str, right: &str) -> bool {
     let left = left.to_ascii_lowercase();
     let right = right.to_ascii_lowercase();
     is_plural_of(&left, &right) || is_plural_of(&right, &left)
+}
+
+/// The first part of a `SET` target, as the grammar's first `Ident` reads it:
+/// `dragon` of `dragon.name`, `tags` of `tags[0]` and of `tags…` (the
+/// one-character flatten). A quoted part keeps its dots (`` `a.b` `` of
+/// `` `a.b`.c ``), and space before the next part is not in it.
+fn target_root(path: &str) -> &str {
+    let end = match path.chars().next() {
+        Some('`') => path[1..].find('`').map(|at| at + 2),
+        Some('⟨') => path.find('⟩').map(|at| at + '⟩'.len_utf8()),
+        _ => path.find(['.', '[', '…']),
+    };
+    end.map_or(path, |end| &path[..end]).trim_end()
 }
 
 /// Tight token range for `name`, falling back to the statement range

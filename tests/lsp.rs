@@ -5870,6 +5870,24 @@ fn a_nested_set_target_is_known_once_its_root_field_is() {
     );
 }
 
+/// The root is the target's first part as written: a quoted part keeps its
+/// dots, and space before a `.` is not in it. SurrealDB 3.3.5 accepts the
+/// first write and refuses the second (``Found field '`a.b`'``).
+#[test]
+fn a_nested_set_target_root_is_its_first_part_as_written() {
+    let source = "DEFINE TABLE t SCHEMAFULL PERMISSIONS FULL;\n\
+                  DEFINE FIELD meta ON t TYPE object FLEXIBLE;\n\
+                  DEFINE FIELD `a.x` ON t TYPE option<int>;\n\
+                  UPDATE t SET meta . size = 'L';\n\
+                  UPDATE t SET `a.b`.c = 1;";
+    let fields: Vec<_> = diagnostics_for(source)
+        .into_iter()
+        .filter(|d| codes_of(std::slice::from_ref(d)) == ["unknown-field"])
+        .filter_map(|d| d.data?.get("field")?.as_str().map(str::to_string))
+        .collect();
+    assert_eq!(fields, ["`a.b`.c"]);
+}
+
 /// A single-segment target stays the bare `Ident` it always was.
 #[test]
 fn a_plain_set_target_is_unaffected_by_the_target_shape() {
