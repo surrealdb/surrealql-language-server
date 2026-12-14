@@ -132,6 +132,10 @@
   { }` in expression position, `SYSTEM`, `RETRY` and `MAXDEPTH` now parse; across an 83-file
   production schema, files with a `parse` error fell from 45 to 2. See
   `docs/grammar-gaps.md`.
+- A comma between `PERMISSIONS` groups now parses: `FOR select, update WHERE
+  id = $auth, FOR create, delete NONE`, as `INFO FOR DB` prints it, reported a
+  `parse` error at the comma.
+  ([#53](https://github.com/surrealdb/surrealql-language-server/issues/53))
 - `ALTER FIELD` and a legacy `IF … THEN … END` branch now parse too. A
   function body that can return from inside such a legacy branch is no
   longer given an inferred return type: `{ IF $c THEN RETURN 1 END; RETURN
