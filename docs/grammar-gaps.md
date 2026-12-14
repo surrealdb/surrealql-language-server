@@ -21,6 +21,10 @@ inconsistencies (#23). For this server that means:
 - **A block `IF` as an expression.** `PERMISSIONS FOR create WHERE (IF kind =
   'a' { true } ELSE { false })` and `RETURN { acc: IF $skip { 1 } ELSE { 2 } }`
   each reported a `parse` error at `cb2e6b5`.
+- **A legacy `IF … THEN … END` as an expression.** In a permission `WHERE`,
+  as a `CREATE … CONTENT` object value and as a field `DEFAULT`, it reported
+  ``Invalid SurrealQL syntax near `IF TRUE THEN TRUE ELSE`.`` at `cb2e6b5`
+  ([#54](https://github.com/surrealdb/surrealql-language-server/issues/54)).
 - **`SYSTEM`, `RETRY` and `MAXDEPTH`** are grammar keywords, so they leave
   `OFFERS_THE_GRAMMAR_CANNOT_PARSE` in
   [`src/core/statement_shape.rs`](../src/core/statement_shape.rs); the two
