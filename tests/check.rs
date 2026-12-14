@@ -569,6 +569,8 @@ fn the_last_rule_for_an_action_wins() {
     for schema in [
         "DEFINE TABLE t SCHEMAFULL PERMISSIONS FOR select, create FULL, FOR create NONE;\n",
         "DEFINE TABLE t SCHEMAFULL PERMISSIONS FOR select, create FULL FOR create NONE;\n",
+        // The comma after a `WHERE`, as `INFO FOR DB` prints it (#53).
+        "DEFINE TABLE t SCHEMAFULL PERMISSIONS FOR select, create WHERE id = $auth, FOR create NONE;\n",
     ] {
         let (code, text) = check_source(
             &dir,
