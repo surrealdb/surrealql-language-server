@@ -123,6 +123,15 @@ impl ArithOp {
         !matches!(self, Self::Div)
     }
 
+    /// True when a failure may evaluate to NONE rather than abort the query.
+    ///
+    /// `Error::is_ignorable` (`expr/error.rs`, 3.3.5 and 4.0.1) lists `TryAdd`,
+    /// `TrySub`, `TryMul`, `TryDiv`, `TryPow` and `TryNeg`, and leaves `TryRem`
+    /// out on purpose: `"8" % "3"` fails even where `"a" + 1` is NONE.
+    pub fn is_ignorable(self) -> bool {
+        !matches!(self, Self::Rem)
+    }
+
     /// The engine's own wording for a failure of this operator.
     ///
     /// `Error::TryAdd` and friends live at `err/mod.rs:647-673`. Note that

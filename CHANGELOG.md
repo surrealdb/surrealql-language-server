@@ -29,6 +29,11 @@
   was a direct operand. In parentheses, a call or an array it was still
   reported: `RETURN true || ("a" + 1);` exited 1, and SurrealDB answers
   `true`.
+- **`operator-type` reported a failure in the projection of a grouped
+  `SELECT`.** There SurrealDB evaluates a failed `+`, `-`, `*`, `**` or
+  negation to NONE, so `SELECT math::sum(-"a") AS s FROM t GROUP ALL` runs
+  and answers `0`. These are no longer reported in that projection. `%` still
+  is, because SurrealDB still fails on it there.
 - **`unknown-type` reported type names SurrealDB 4.0 accepts.** `DEFINE
   FIELD c ON t TYPE i8` and `… TYPE f16` failed `check` with exit 1. The
   sized number types (`i8` … `u64`, `f16` … `f64`), `bigdecimal`, `date`,

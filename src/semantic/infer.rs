@@ -1719,7 +1719,12 @@ fn fold_chain(
                     end: right.end,
                 }),
                 None => {
-                    if arith.can_fail() {
+                    let swallowed = arith.is_ignorable()
+                        && chain
+                            .operands
+                            .first()
+                            .is_some_and(|node| in_grouped_projection(*node));
+                    if arith.can_fail() && !swallowed {
                         out.push(diagnostic(
                             ctx.lines.range(ctx.source, left.start, right.end),
                             codes::OPERATOR_TYPE,
@@ -1761,18 +1766,44 @@ fn prefix_type(node: Node<'_>, ctx: &TypeCtx<'_>, out: &mut Vec<Diagnostic>) -> 
         Some("-") => match value_kind(&ty) {
             Some(kind) if kind.is_number() => kind.as_type(),
             Some(_) => {
-                out.push(diagnostic(
-                    ctx.lines
-                        .range(ctx.source, node.start_byte(), node.end_byte()),
-                    codes::OPERATOR_TYPE,
-                    format!("Cannot negate the value `{ty}`."),
-                ));
+                // `TryNeg` is ignorable, like the arithmetic failures.
+                if !in_grouped_projection(node) {
+                    out.push(diagnostic(
+                        ctx.lines
+                            .range(ctx.source, node.start_byte(), node.end_byte()),
+                        codes::OPERATOR_TYPE,
+                        format!("Cannot negate the value `{ty}`."),
+                    ));
+                }
                 TypeExpr::Unknown
             }
             None => TypeExpr::Unknown,
         },
         _ => TypeExpr::Unknown,
     }
+}
+
+/// True when `node` sits in the projection of a `SELECT … GROUP`.
+///
+/// The engine evaluates an ignorable failure there to NONE
+/// ([`ArithOp::is_ignorable`](crate::semantic::operate::ArithOp::is_ignorable)):
+/// `SELECT math::sum(-"a") AS s FROM t GROUP ALL` answers `0`, and
+/// `SELECT "a" + 1 AS s FROM t GROUP ALL` answers NONE, in 3.3.5 and 4.0.1. A
+/// `WHERE` runs before grouping and still fails. A subquery in the projection
+/// counts too: 3.3.5 swallows its failure and 4.0.1 does not, so silence is
+/// the side that is right on both.
+fn in_grouped_projection(node: Node<'_>) -> bool {
+    let mut child = node;
+    while let Some(parent) = child.parent() {
+        if child.kind() == k::FIELDS
+            && parent.kind() == k::SELECT_STATEMENT
+            && k::find_child(parent, k::GROUP_CLAUSE).is_some()
+        {
+            return true;
+        }
+        child = parent;
+    }
+    false
 }
 
 /// Collect the operands on the right of `??`, `?:`, `&&` or `||`, which may
