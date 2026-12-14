@@ -6960,6 +6960,7 @@ fn the_gaps_the_329dcec_pin_closed_parse() {
 fn the_known_grammar_gaps_still_fail_to_parse() {
     for source in [
         "DEFINE TABLE person GRAPHQL_ALIAS \"people\";",
+        "DEFINE TABLE person GRAPHQL_DEPRECATED \"gone\";",
         "DEFINE FIELD name ON person TYPE string GRAPHQL_ALIAS \"fullName\";",
         "DEFINE FIELD name ON person TYPE string GRAPHQL_DEPRECATED \"gone\";",
         "DEFINE TABLE t PERMISSIONS FOR select FULL,;",
