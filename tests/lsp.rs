@@ -5840,7 +5840,7 @@ fn a_nested_set_target_is_extracted_whole() {
 /// SurrealDB 3.3.5 accepts every write in the first `UPDATE` — keys below
 /// `any`, a `FLEXIBLE` object and a literal type, an array element, and a key
 /// below an undefined root on the way to a defined field — and refuses the
-/// second.
+/// other two: `drgon` is not defined, and `tag` is not `tags`.
 #[test]
 fn a_nested_set_target_is_known_once_its_root_field_is() {
     let source = "DEFINE TABLE mytable SCHEMAFULL PERMISSIONS FULL;\n\
@@ -5853,7 +5853,8 @@ fn a_nested_set_target_is_known_once_its_root_field_is() {
                   DEFINE FIELD a.b ON mytable TYPE option<int>;\n\
                   UPDATE mytable SET dragon.name = 'Fatalis', data.x = 1, \
                   meta.colour = 'red', lit.first = 'b', tags[0] = 'a', a.c = 1;\n\
-                  UPDATE mytable SET drgon.name = 'Fatalis';";
+                  UPDATE mytable SET drgon.name = 'Fatalis';\n\
+                  UPDATE mytable SET tag.x = 'a';";
     let diagnostics = diagnostics_for(source);
     let unknown: Vec<_> = diagnostics
         .iter()
@@ -5862,7 +5863,10 @@ fn a_nested_set_target_is_known_once_its_root_field_is() {
         .collect();
     assert_eq!(
         unknown,
-        ["Unknown field `mytable.drgon.name`. Did you mean `dragon.name`?"]
+        [
+            "Unknown field `mytable.drgon.name`. Did you mean `dragon.name`?",
+            "Unknown field `mytable.tag.x`.",
+        ]
     );
 }
 
