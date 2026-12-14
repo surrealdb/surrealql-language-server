@@ -30,11 +30,17 @@
 - **`unknown-field` flagged nested `SET` targets SurrealDB accepts.** Since
   the `329dcec` grammar pin (0.6.4), `UPDATE $r SET dragon.name = "Fatalis"`
   parses, and the `parse` error #56 reports is gone. The whole path then had
-  to match a `DEFINE FIELD`: on a SCHEMAFULL table a key below a `FLEXIBLE`
-  object, a key below an `any` or literal-typed field, and `SET tags[0] = …`
-  each reported `unknown-field`. A nested target now counts
-  as known once its root field is defined, so a typo below a defined field
-  (`dragon.nmae`) is no longer reported.
+  to match a `DEFINE FIELD`, so on a SCHEMAFULL table `unknown-field` flagged
+  writes SurrealDB 3.3.5 accepts: a key below an `any`, `FLEXIBLE` or
+  literal-typed field, an array element (`tags[0]`), and a write below an
+  undefined field on the way to a defined one (`SET a.c = 1` or
+  `SET a = { b: 1 }` with `a.b` defined). A nested target is now judged by
+  its root field: a root with a TYPE admits what is below it, and a root with
+  no TYPE admits array elements but no undefined key. The did-you-mean fixes
+  the root and keeps the rest of the path (`dragons.name`, not `dragons`).
+  Still not reported, though SurrealDB refuses them: a typo below a closed
+  `object` (`dragon.nmae`), a key a literal type does not name, and
+  `SET a = 5` with only `a.b` defined.
   ([#56](https://github.com/surrealdb/surrealql-language-server/issues/56))
 
 ### Changed
@@ -130,6 +136,9 @@
 - `check` exits 1 for a write that a `NONE` or `$auth.roles` table rule
   denies to an auth context set in `authContexts`. That write gave a
   `permission-unknown` warning before.
+- `unknown-field` no longer reports a nested `SET` target below a root
+  defined with a TYPE, so `check --fail-on warning` can exit 0 where it
+  exited 1, also for a typo below a closed `object` that SurrealDB refuses.
 - Rust API, breaking: `MergedSemanticModel::code_actions` takes the request
   `range` after `analysis`.
 
