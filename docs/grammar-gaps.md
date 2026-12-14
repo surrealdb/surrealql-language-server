@@ -216,4 +216,5 @@ The false `parse` diagnostics in the open list above are the ones
 [`AGENTS.md`](../AGENTS.md) tells agents to leave alone, and
 `the_known_grammar_gaps_still_fail_to_parse` pins them the other way: a
 pin move that fixes one fails it until the entry moves to that pin's
-*Fixed by* section, here and in `AGENTS.md`.
+*Fixed by* section here, leaves `AGENTS.md`, and its source moves to that
+pin's *Grammar pin* section of `tests/lsp.rs`.

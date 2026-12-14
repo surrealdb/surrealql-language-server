@@ -6954,8 +6954,8 @@ fn the_gaps_the_329dcec_pin_closed_parse() {
 /// The false positives `AGENTS.md` lists. SurrealDB 3.3.5 and 4.0.1 accept all
 /// of them but the `enum`, which only 4.0.1 has. When a pin move fixes one, this
 /// fails: move its entry to that pin's *Fixed by* section in
-/// `docs/grammar-gaps.md`, drop it from `AGENTS.md`, and move its source to the
-/// test above.
+/// `docs/grammar-gaps.md`, drop it from `AGENTS.md`, and move its source to a
+/// test in that pin's own `Grammar pin` section of this file.
 #[test]
 fn the_known_grammar_gaps_still_fail_to_parse() {
     for source in [
