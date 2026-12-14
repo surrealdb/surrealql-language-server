@@ -1726,8 +1726,12 @@ impl MergedSemanticModel {
                     // `tags` of `tags[0]`): SurrealDB admits array elements and
                     // keys below an `any`, `FLEXIBLE` or literal-typed field, and
                     // below an undefined root on the way to a defined field.
+                    // So a plain target on that way (`a` of a defined `a.b`) is
+                    // known: SurrealDB takes an object there (`SET a = { b: 1 }`).
                     // shortcut: a typo below a closed `object` goes unreported;
                     // judge the whole path once `FieldDef` keeps `FLEXIBLE`.
+                    // shortcut: a non-object there (`SET a = 5`) goes unreported,
+                    // until this check sees the assigned value's type.
                     // `…` is the grammar's one-character flatten (`tags…`).
                     let root = field.split(['.', '[', '…']).next().unwrap_or(field);
                     let explicitly_defined = self.fields.get(table).is_some_and(|by_name| {

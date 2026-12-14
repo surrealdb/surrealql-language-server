@@ -5886,6 +5886,18 @@ fn a_plain_set_target_is_unaffected_by_the_target_shape() {
     assert_eq!(analysis.fields[0].name, "age");
 }
 
+/// A plain target with a field defined below it (`a` of `a.b`) is known:
+/// SurrealDB 3.3.5 accepts `SET a = { b: 1 }`. (It refuses `SET a = 5`, which
+/// this check cannot tell apart without the value's type.)
+#[test]
+fn a_plain_set_target_is_known_on_the_way_to_a_defined_field() {
+    let source = "DEFINE TABLE t SCHEMAFULL PERMISSIONS FULL;\n\
+                  DEFINE FIELD a.b ON t TYPE option<int>;\n\
+                  UPDATE t SET a = { b: 1 };";
+    let codes = codes_of(&diagnostics_for(source));
+    assert!(!codes.contains(&"unknown-field".to_string()), "{codes:?}");
+}
+
 // ---------------------------------------------------------------------------
 // Graph edges
 // ---------------------------------------------------------------------------
