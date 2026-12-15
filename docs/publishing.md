@@ -45,7 +45,8 @@ checks it again on every target.
    become what `surreal install lsp` installs; for a backport, leave it off.
 3. `publish.yml` runs on the tag. A reviewer of the `release` environment
    approves its *Publish to download.surrealdb.com* job once the builds are
-   green; everything else proceeds without approval.
+   green, and a reviewer of the `crates-io` environment approves *Publish to
+   crates.io*; everything else proceeds without approval.
 4. `notify-consumers.yml` tells the extensions once the four GitHub assets are
    on the release.
 
@@ -163,6 +164,13 @@ token. That job runs no compiler: the builds run `build.rs` for the whole
 dependency graph, which is arbitrary code from crates.io, and hold no
 credential.
 
+crates.io is reached through trusted publishing: the *Publish to crates.io* job
+binds the `crates-io` environment and exchanges its OIDC token for a
+short-lived crates.io token. crates.io trusts `publish.yml` running in the
+`crates-io` environment, for this crate only. `cargo publish` builds the crate
+in that job, so it can obtain the crates.io token but never the AWS role, which
+trusts only `release`.
+
 The role trusts only `publish.yml` running on a `refs/tags/v*` ref in the
 `release` environment. It may, and only on the `cli/lsp/` prefix:
 
@@ -190,6 +198,11 @@ None of it can be checked short of a real release.
 2. **A tag ruleset on `refs/tags/v*`** restricting creation, update and
    deletion to the people who may release. The role trusts any `v*` tag, so
    the ruleset is what decides who can publish.
+3. **An environment named `crates-io`**, exactly, with the same required
+   reviewers, *selected tags only, `v*`*, and no administrator bypass.
+4. **A crates.io trusted publisher** on `surrealql-language-server`:
+   repository `surrealdb/surrealql-language-server`, workflow `publish.yml`,
+   environment `crates-io`.
 
 Nothing short of a release detects a policy that is too narrow; the first one
 will, part-way through its uploads, and leaves the version needing its partial
