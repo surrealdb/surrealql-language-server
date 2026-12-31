@@ -156,6 +156,11 @@ pub const MIDDLEWARE_CLAUSE: &str = "MiddlewareClause";
 pub const ACCESS_DEFINITION: &str = "AccessDefinition";
 /// `DEFINE SCOPE …`, the pre-3.x spelling of `DEFINE ACCESS`. Wraps identically.
 pub const SCOPE_DEFINITION: &str = "ScopeDefinition";
+/// The `SIGNUP` and `SIGNIN` clauses of a `DEFINE ACCESS … TYPE RECORD` or a
+/// `DEFINE SCOPE`. SurrealDB binds every field of the client's sign-up or
+/// sign-in request as a variable before it runs them.
+pub const SIGNUP_CLAUSE: &str = "SignupClause";
+pub const SIGNIN_CLAUSE: &str = "SigninClause";
 pub const FUNCTION_CALL: &str = "FunctionCall";
 /// Method-call form of a function: `$text.trim()`, `$list.len()`.
 pub const IDIOM_FUNCTION: &str = "IdiomFunction";

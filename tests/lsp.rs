@@ -4685,6 +4685,79 @@ fn adversarial_fixture_reports_no_undefined_variables() {
 }
 
 #[test]
+fn signup_and_signin_variables_come_from_the_client() {
+    // The reported case (#52). SurrealDB binds every field of the `/signup`
+    // and `/signin` request body as a variable before it runs these clauses,
+    // so `$name` and `$pass` are defined there even though nothing in the
+    // file binds them.
+    let source = r#"
+        DEFINE ACCESS IF NOT EXISTS fleet ON DATABASE TYPE RECORD
+          SIGNUP {
+            LET $l = type::record('login', $name);
+            LET $c = type::record('credential', $name);
+            CREATE $c SET login = $l, hash = crypto::argon2::generate($pass);
+            RETURN $l;
+          }
+          SIGNIN {
+            LET $c = type::record('credential', $name);
+            IF $c.id != NONE AND crypto::argon2::compare($c.hash, $pass) { RETURN $c.login };
+            THROW 'sign-in failed';
+          }
+          WITH REFRESH
+          DURATION FOR GRANT 30d, FOR TOKEN 15m, FOR SESSION 12h;
+        DEFINE ACCESS account ON DATABASE TYPE RECORD
+          SIGNUP (CREATE user SET email = $email, pass = crypto::argon2::generate($pass))
+          SIGNIN (SELECT * FROM user WHERE email = $email AND crypto::argon2::compare(pass, $pass));
+        DEFINE SCOPE legacy SESSION 1h
+          SIGNUP (CREATE user SET email = $email)
+          SIGNIN (SELECT * FROM user WHERE email = $email);
+    "#;
+    let codes = codes_of(&diagnostics_for(source));
+    // A clause the parser failed on is skipped by the variable check anyway,
+    // which would make this test pass for the wrong reason.
+    assert!(
+        !codes.contains(&"parse".to_string()),
+        "fixture should parse: {codes:?}"
+    );
+    assert!(
+        !codes.contains(&"undefined-variable".to_string()),
+        "a client-supplied SIGNUP/SIGNIN variable was flagged: {codes:?}"
+    );
+}
+
+#[test]
+fn client_variables_stay_inside_signup_and_signin() {
+    // Only SIGNUP and SIGNIN receive the request body. AUTHENTICATE sees
+    // `$auth` and `$token`, and a statement after the DEFINE sees nothing
+    // the client sent.
+    let source = r#"
+        DEFINE ACCESS account ON DATABASE TYPE RECORD
+          SIGNUP (CREATE user SET email = $email)
+          SIGNIN (SELECT * FROM user WHERE email = $email)
+          AUTHENTICATE { IF $auth.banned { THROW 'banned' }; RETURN $nickname; };
+        RETURN $email;
+    "#;
+    let mut undefined: Vec<String> = diagnostics_for(source)
+        .iter()
+        .filter(|d| {
+            matches!(&d.code,
+            Some(tower_lsp_server::ls_types::NumberOrString::String(c))
+                if c == "undefined-variable")
+        })
+        .map(|d| d.message.clone())
+        .collect();
+    undefined.sort();
+
+    assert_eq!(
+        undefined,
+        vec![
+            "`$email` is not defined.".to_string(),
+            "`$nickname` is not defined.".to_string(),
+        ]
+    );
+}
+
+#[test]
 fn expression_bodied_closure_parameters_are_bound() {
     // A closure body can be a bare expression with no `Block`, so scoping
     // its parameters to a block child binds nothing.
