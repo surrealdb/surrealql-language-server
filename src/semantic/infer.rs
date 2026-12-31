@@ -2185,7 +2185,8 @@ fn is_binding_site(node: Node<'_>) -> bool {
 /// the [`BindingTable`] (`LET`, function/closure parameters, `FOR` loop
 /// variables), a `DEFINE PARAM`, one of the language's
 /// [`SPECIAL_VARIABLES`], or `analysis.externalParams` for names the
-/// caller binds at runtime.
+/// caller binds at runtime. Nothing inside a `SIGNUP` or `SIGNIN` clause is
+/// reported, because the client's request supplies its variables.
 fn check_variables(
     root: Node<'_>,
     ctx: &TypeCtx<'_>,
@@ -2212,7 +2213,8 @@ fn check_variables(
 }
 
 /// Every `VariableName` in the tree that is a *use*, skipping binding
-/// sites and anything inside a subtree the parser could not understand.
+/// sites, `SIGNUP` and `SIGNIN` clauses, and anything inside a subtree the
+/// parser could not understand.
 fn variable_references<'tree>(root: Node<'tree>) -> Vec<Node<'tree>> {
     let mut found = Vec::new();
     collect_variable_references(root, &mut found);
@@ -2225,6 +2227,13 @@ fn collect_variable_references<'tree>(node: Node<'tree>, out: &mut Vec<Node<'tre
     // as undefined. Syntax errors are already surfaced on their own; do not
     // pile invented name errors on top of them.
     if node.is_error() || node.is_missing() {
+        return;
+    }
+    // `SIGNUP` and `SIGNIN` run with the client's request fields bound as
+    // variables (`$email`, `$pass`, or whatever else it sends), so no name
+    // used in them can be judged from the source. `AUTHENTICATE` is not one
+    // of them: it sees `$auth` and `$token`, which the special list covers.
+    if matches!(node.kind(), k::SIGNUP_CLAUSE | k::SIGNIN_CLAUSE) {
         return;
     }
     if node.kind() == k::VARIABLE_NAME {

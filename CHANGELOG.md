@@ -27,6 +27,14 @@
   `WHERE` with no condition, but SurrealDB does not, so `check` exited 0 on a
   statement that cannot run.
   ([#66](https://github.com/surrealdb/surrealql-language-server/issues/66))
+- **`undefined-variable` reported the variables a `SIGNUP` or `SIGNIN`
+  receives.** SurrealDB binds every field of the client's sign-up or sign-in
+  request as a variable before it runs these clauses, so `$name` and `$pass`
+  in `DEFINE ACCESS … TYPE RECORD SIGNUP { … }` were reported though they are
+  set. Nothing inside a `SIGNUP` or `SIGNIN` clause is reported now, in
+  `DEFINE ACCESS` and in the older `DEFINE SCOPE`. `AUTHENTICATE`, and
+  everything outside the clauses, are checked as before.
+  ([#52](https://github.com/surrealdb/surrealql-language-server/issues/52))
 
 ### Changed
 
